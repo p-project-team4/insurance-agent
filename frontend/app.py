@@ -10,7 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from client import API_URL, ask, new_session_id
-from mock_data import example_questions
+from mock_data import example_questions, is_valid_target
 
 st.set_page_config(page_title="보험 조사 지원", page_icon="🔎", layout="wide")
 
@@ -39,6 +39,11 @@ if "session_id" not in st.session_state:
     reset()
 
 
+def on_target_change():
+    """요청 대상자가 바뀌면 새 조사로 본다: 대화, 근거, 세션 ID를 모두 새로 만든다."""
+    reset()
+
+
 def send(question: str):
     st.session_state.messages.append({"role": "user", "text": question})
     with st.spinner("조회 중..."):
@@ -50,7 +55,11 @@ def send(question: str):
 # ---------------- 사이드바 ----------------
 with st.sidebar:
     st.header("조사 설정")
-    st.text_input("요청 대상자 (가명 ID)", value="A", key="target")
+    st.text_input("요청 대상자 (가명 ID)", value="A", key="target", on_change=on_target_change,
+                  help="영문·숫자·한글·-·_ 1~20자. 바꾸면 새 조사로 시작합니다.")
+    target_ok = is_valid_target(st.session_state.target)
+    if not target_ok:
+        st.error("대상자 ID는 영문·숫자·한글·-·_ 1~20자로 입력하세요.")
     if st.button("새 조사 시작", width="stretch"):
         reset()
         st.rerun()
@@ -63,7 +72,7 @@ with st.sidebar:
     for group, questions in example_questions(st.session_state.target, show_all).items():
         with st.expander(group):
             for i, q in enumerate(questions):
-                if st.button(q, key=f"ex_{int(show_all)}_{group}_{i}", width="stretch"):
+                if st.button(q, key=f"ex_{int(show_all)}_{group}_{i}", width="stretch", disabled=not target_ok):
                     st.session_state.pending = q
 
 
@@ -73,11 +82,21 @@ def status_badge(status: str) -> str:
     return f":{color}-background[**{label}** {status}]"
 
 
+def unique_columns(columns: list) -> list:
+    """백엔드가 같은 이름의 컬럼을 보내도 표가 깨지지 않게 '이름 (2)'처럼 바꾼다."""
+    seen, out = {}, []
+    for c in columns:
+        c = str(c)
+        seen[c] = seen.get(c, 0) + 1
+        out.append(c if seen[c] == 1 else f"{c} ({seen[c]})")
+    return out
+
+
 def render_table(table: dict | None):
     if not table or not table.get("rows"):
         return
     st.dataframe(
-        pd.DataFrame(table["rows"], columns=table["columns"]),
+        pd.DataFrame(table["rows"], columns=unique_columns(table["columns"])),
         hide_index=True,
         width="stretch",
     )
@@ -149,7 +168,7 @@ if not API_URL:
 top_bar = st.container()  # 요약 바: 질문 처리 후 채움
 chat_col, ev_col = st.columns([3, 2], gap="large")
 
-question = st.chat_input("질문을 입력하세요 (예: A 최근 사고 몇 건이야?)")
+question = st.chat_input("질문을 입력하세요 (예: A 최근 사고 몇 건이야?)", disabled=not target_ok)
 if st.session_state.pending:
     question, st.session_state.pending = st.session_state.pending, None
 if question:

@@ -8,6 +8,7 @@
 """
 
 import copy
+import itertools
 import re
 
 PERIOD = "2024.01~2024.12"  # 예시 데이터 기준 최근 1년
@@ -252,7 +253,7 @@ MOCK.update({
         "status": "ANSWER",
         "answer": "있습니다. A의 사고에 피해자로 나온 V-102가, 자기 사고(ACC-21)에서는 A를 피해자로 두고 있습니다. 역할이 서로 바뀐 연결 1쌍입니다.",
         "table": {
-            "columns": ["연루자(가명)", "A가 피보험자인 사고", "사고월", "A가 피해자인 사고", "사고월"],
+            "columns": ["연루자(가명)", "A가 피보험자인 사고", "사고월(A 피보험자)", "A가 피해자인 사고", "사고월(A 피해자)"],
             "rows": [["V-102", "ACC-11, ACC-14", "202402, 202405", "ACC-21", "202408"]],
         },
         "evidence": {
@@ -394,47 +395,80 @@ MOCK.update({
 })
 
 # 재질문 선택지로 들어오는 후속 질문
+# 선택지마다 답변·표·근거가 고른 조건과 일치하도록 따로 만든다.
 MOCK["A가 피보험자로 등장한 사고 보여줘"] = {
-    **MOCK["A 최근 사고 몇 건이야"],
-    "answer": f"'가해자' 대신 피보험자 기준으로 답합니다. 최근 1년({PERIOD}) A가 피보험자인 사고는 3건입니다.",
+    "status": "ANSWER",
+    "answer": f"'가해자' 대신 피보험자 기준으로 답합니다. 최근 1년({PERIOD}) A가 피보험자인 사고는 3건(청구 4건)입니다.",
+    "table": {
+        "columns": ["사고번호", "사고월", "A의 역할", "청구 건수"],
+        "rows": [["ACC-11", "202402", "피보험자", 2], ["ACC-12", "202403", "피보험자", 1], ["ACC-14", "202405", "피보험자", 1]],
+    },
+    "evidence": {
+        "applied_rules": ["사용자가 고른 기준: 피보험자로 등장한 사고만", "'최근'은 데이터 마지막 월 기준 1년"],
+        "scope": {"요청 대상자": "A", "역할": "피보험자", "기간": PERIOD},
+        "row_count": 4,
+        "validation": [_ok("피해자로 나온 사고 제외"), _ok("청구 단위 중복 제거")],
+    },
+}
+MOCK["그냥 A가 나온 사고 전부 보여줘"] = {
+    "status": "ANSWER",
+    "answer": f"역할과 관계없이 최근 1년({PERIOD}) A가 등장한 사고는 4건입니다(피보험자 3건, 피해자 1건).",
+    "table": {
+        "columns": ["사고번호", "사고월", "A의 역할"],
+        "rows": [["ACC-11", "202402", "피보험자"], ["ACC-12", "202403", "피보험자"], ["ACC-14", "202405", "피보험자"], ["ACC-21", "202408", "피해자"]],
+    },
+    "evidence": {
+        "applied_rules": ["사용자가 고른 기준: 역할 구분 없이 A가 등장한 사고 전부", "'최근'은 데이터 마지막 월 기준 1년"],
+        "scope": {"요청 대상자": "A", "역할": "전체", "기간": PERIOD},
+        "row_count": 4,
+        "validation": [_ok("사고 단위 중복 제거")],
+    },
 }
 MOCK["같은 달 청구 기준으로 합쳐줘"] = {
     "status": "ANSWER",
     "answer": "같은 달(2024년 3월) 청구 기준 합계는 2,750천원입니다. 같은 사고로 받은 금액이라는 뜻은 아닙니다.",
     "table": {"columns": ["보험 종류", "지급액(천원)"], "rows": [["자동차", 2450], ["상해", 300], ["합계", 2750]]},
     "evidence": {
-        "applied_rules": ["사용자가 고른 기준: 같은 달 청구 합산"],
-        "scope": {"요청 대상자": "A", "기준월": "202403"},
+        "applied_rules": ["사용자가 고른 기준: 같은 달 청구 합산", "같은 사고 여부는 판단하지 않음"],
+        "scope": {"요청 대상자": "A", "기준월": "202403", "보험 종류": "전체"},
         "row_count": 4,
-        "validation": [_ok("'같은 사고' 단정 표현 없음")],
+        "validation": [_ok("'같은 사고' 단정 표현 없음"), _ok("합계 = 보험 종류별 합")],
     },
 }
-
-MOCK["그냥 A가 나온 사고 전부 보여줘"] = {
-    **MOCK["A 최근 사고 몇 건이야"],
-    "answer": f"역할과 관계없이 최근 1년({PERIOD}) A가 등장한 사고는 4건입니다(피보험자 3건, 피해자 1건).",
-}
 MOCK["자동차보험 지급만 합쳐줘"] = {
-    **MOCK["그래서 총 얼마 받은 거야"],
-    "answer": "자동차보험 지급만 합치면 순액 2,450천원입니다. 같은 달 다른 보험 청구는 포함하지 않았습니다.",
+    "status": "ANSWER",
+    "answer": "자동차보험 지급만 합치면 순액 2,450천원입니다. 같은 달 다른 보험 청구(상해 300천원)는 포함하지 않았습니다.",
+    "table": {"columns": ["구분", "금액(천원)"], "rows": [["총 지급액", 2450], ["환수액", 0], ["순액", 2450]]},
+    "evidence": {
+        "applied_rules": ["사용자가 고른 기준: 자동차보험 지급만", "순액 = 총 지급액 - 환수액", "금액 천원 단위"],
+        "scope": {"요청 대상자": "A", "청구": "CLM-0001", "보험 종류": "자동차"},
+        "row_count": 3,
+        "validation": [_ok("다른 보험 청구 미포함"), _ok("계약 조인으로 인한 금액 중복 없음")],
+    },
 }
 MOCK["같은 지급사유 청구당 평균과 비교해줘"] = {
     "status": "ANSWER",
-    "answer": "이 청구의 대인 지급액(1,650천원)은 같은 지급사유 청구당 평균(1,200천원)보다 약 1.4배 많습니다.",
-    "table": {"columns": ["구분", "대인 지급액(천원)"], "rows": [["이 청구", 1650], ["같은 지급사유 청구당 평균", 1200]]},
+    "answer": "이 청구의 대인 지급액(1,650천원)은 같은 지급사유(대인) 자동차보험 청구당 평균(1,200천원)보다 약 1.4배 많습니다.",
+    "table": {"columns": ["구분", "대인 지급액(천원)"], "rows": [["이 청구", 1650], ["대인 청구당 평균", 1200]]},
     "evidence": {
-        "applied_rules": ["평균 단위: 청구당 평균(지급 행 단위 아님)", "비교 대상: 같은 지급사유 자동차보험 청구"],
-        "scope": CLAIM_SCOPE,
-        "row_count": 3,
-        "validation": [_ok("평균 단위 명시")],
+        "applied_rules": ["사용자가 고른 기준: 같은 지급사유(대인) 청구와 비교", "평균 단위: 청구당 평균(지급 행 단위 아님)"],
+        "scope": {"요청 대상자": "A", "청구": "CLM-0001", "비교 대상": "대인 지급이 있는 자동차보험 청구"},
+        "row_count": 2,
+        "validation": [_ok("평균 단위 명시"), _ok("비교 대상 명시")],
     },
 }
 MOCK["피해자 수가 같은 청구 평균과 비교해줘"] = {
-    **MOCK["같은 지급사유 청구당 평균과 비교해줘"],
-    "answer": "피해자가 2명인 청구의 평균 지급액은 2,100천원으로, 이 청구(2,450천원)는 평균보다 약 17% 많습니다.",
-    "table": {"columns": ["구분", "지급액(천원)"], "rows": [["이 청구", 2450], ["피해자 2명 청구 평균", 2100]]},
+    "status": "ANSWER",
+    "answer": "피해자가 2명인 자동차보험 청구의 평균 지급액은 2,100천원으로, 이 청구(2,450천원)는 평균보다 약 17% 많습니다.",
+    "table": {"columns": ["구분", "지급액(천원)"], "rows": [["이 청구", 2450], ["피해자 2명 청구당 평균", 2100]]},
+    "evidence": {
+        "applied_rules": ["사용자가 고른 기준: 피해자 수가 같은(2명) 청구와 비교", "평균 단위: 청구당 평균(지급 행 단위 아님)"],
+        "scope": {"요청 대상자": "A", "청구": "CLM-0001", "비교 대상": "피해자 2명인 자동차보험 청구"},
+        "row_count": 3,
+        "validation": [_ok("평균 단위 명시"), _ok("비교 대상 명시")],
+    },
 }
-# S5-04: 비교 기준을 질문에서 바로 준 경우
+# S5-04: 비교 기준을 질문에서 바로 준 경우 (선택지 응답과 같은 결과)
 MOCK["같은 지급사유 자동차 사고 평균이랑 비교해줘"] = MOCK["같은 지급사유 청구당 평균과 비교해줘"]
 
 # 사이드바 기본 화면: 시연 흐름에 쓰는 대표 질문만
@@ -524,13 +558,32 @@ ALL_QUESTIONS = {
 }
 
 _INDEX = {_key(q): r for q, r in MOCK.items()}
-_A = re.compile(r"(?<![A-Za-z])A(?![A-Za-z])")
+
+# 요청 대상자 ID 형식: 영문·숫자·한글·-·_ 1~20자 (공백·문장부호·정규식 기호는 받지 않음)
+TARGET_PATTERN = re.compile(r"[A-Za-z0-9가-힣_-]{1,20}")
+
+
+def is_valid_target(target: str | None) -> bool:
+    return bool(target) and TARGET_PATTERN.fullmatch(target.strip()) is not None
+
+
+def _token(word: str) -> re.Pattern:
+    """영문·숫자에 붙어 있지 않은 단독 토큰만 찾는다 (한글 조사는 붙어도 됨)."""
+    return re.compile(rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])")
+
+
+_A = _token("A")
+
+
+def _normalize_target(target: str | None) -> str:
+    t = (target or "A").strip()
+    return t if is_valid_target(t) else "A"
 
 
 def _swap_target(obj, target: str):
     """응답 안의 대상자 'A'를 실제 입력한 대상자로 바꾼다."""
     if isinstance(obj, str):
-        return _A.sub(target, obj)
+        return _A.sub(lambda _: target, obj)  # 대상자 문자열을 그대로 넣음 (역참조 해석 안 함)
     if isinstance(obj, list):
         return [_swap_target(x, target) for x in obj]
     if isinstance(obj, dict):
@@ -540,15 +593,41 @@ def _swap_target(obj, target: str):
 
 def example_questions(target: str | None, show_all: bool = False) -> dict:
     """사이드바 예시 질문. show_all이면 평가셋 39문항 전체."""
-    t = (target or "A").strip() or "A"
+    t = _normalize_target(target)
     source = ALL_QUESTIONS if show_all else EXAMPLES
-    return {g: [_A.sub(t, q) for q in qs] for g, qs in source.items()}
+    return {g: [_A.sub(lambda _: t, q) for q in qs] for g, qs in source.items()}
+
+
+def _match_with_target(question: str, target: str) -> dict | None:
+    """질문 속 대상자 자리를 'A'로 되돌려 mock을 찾는다.
+
+    대상자 ID가 질문에 원래 있는 단어와 같을 수 있어서(예: 대상자 '사고'),
+    대상자가 나온 자리마다 바꿀지 말지 조합을 모두 시도한다.
+    """
+    pat = re.compile(rf"(?<![A-Za-z0-9]){re.escape(target)}(?![A-Za-z0-9])")
+    spots = [m.span() for m in pat.finditer(question)][:8]  # 자리가 많아도 조합은 최대 256개
+    for choice in itertools.product((True, False), repeat=len(spots)):
+        if not any(choice):
+            continue
+        out, last = [], 0
+        for (start, end), swap in zip(spots, choice):
+            out.append(question[last:start])
+            out.append("A" if swap else question[start:end])
+            last = end
+        out.append(question[last:])
+        resp = _INDEX.get(_key("".join(out)))
+        if resp is not None:
+            return resp
+    return None
 
 
 def mock_answer(question: str, target: str | None = None) -> dict:
-    t = (target or "A").strip() or "A"
-    q = question.replace(t, "A") if t != "A" else question
-    resp = _INDEX.get(_key(q))
+    t = _normalize_target(target)
+    # 1) 질문 원문 그대로 먼저 찾는다 (대상자가 안 들어간 질문, 대상자가 'A'인 경우)
+    resp = _INDEX.get(_key(question))
+    # 2) 없으면 질문 속 대상자를 'A'로 되돌려 찾는다 (단독 토큰만 바꿈)
+    if resp is None and t != "A":
+        resp = _match_with_target(question, t)
     if resp is None:
         return {
             "status": "ABSTAIN",
