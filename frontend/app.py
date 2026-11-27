@@ -83,23 +83,37 @@ def status_badge(status: str) -> str:
 
 
 def unique_columns(columns: list) -> list:
-    """백엔드가 같은 이름의 컬럼을 보내도 표가 깨지지 않게 '이름 (2)'처럼 바꾼다."""
-    seen, out = {}, []
-    for c in columns:
-        c = str(c)
-        seen[c] = seen.get(c, 0) + 1
-        out.append(c if seen[c] == 1 else f"{c} ({seen[c]})")
+    """백엔드가 같은 이름의 컬럼을 보내도 표가 깨지지 않게 '이름 (2)'처럼 바꾼다.
+
+    처음 나온 이름은 그대로 두고, 겹치는 컬럼만 원래 컬럼 이름이나
+    이미 붙인 이름과 겹치지 않는 번호를 붙인다.
+    """
+    names = [str(c) for c in columns]
+    used = set(names)  # 원래 이름은 모두 예약해서, 새로 붙인 이름과 겹치지 않게 함
+    seen, out = set(), []
+    for name in names:
+        if name not in seen:
+            seen.add(name)
+            out.append(name)
+            continue
+        n = 2
+        while f"{name} ({n})" in used:
+            n += 1
+        new_name = f"{name} ({n})"
+        used.add(new_name)
+        out.append(new_name)
     return out
 
 
 def render_table(table: dict | None):
     if not table or not table.get("rows"):
         return
-    st.dataframe(
-        pd.DataFrame(table["rows"], columns=unique_columns(table["columns"])),
-        hide_index=True,
-        width="stretch",
-    )
+    try:
+        df = pd.DataFrame(table["rows"], columns=unique_columns(table["columns"]))
+    except Exception as e:  # 예상 못 한 표 형식이어도 대화 전체가 멈추지 않게
+        st.warning(f"결과 표를 그리지 못했습니다: {e}")
+        return
+    st.dataframe(df, hide_index=True, width="stretch")
 
 
 def render_assistant(idx: int, resp: dict, is_last: bool):
@@ -120,8 +134,8 @@ def render_assistant(idx: int, resp: dict, is_last: bool):
 
     if status == "CLARIFY" and is_last:
         cols = st.columns(len(resp["clarify_options"]) or 1)
-        for col, opt in zip(cols, resp["clarify_options"]):
-            if col.button(opt, key=f"opt_{idx}_{opt}"):
+        for j, (col, opt) in enumerate(zip(cols, resp["clarify_options"])):
+            if col.button(opt, key=f"opt_{idx}_{j}"):
                 st.session_state.pending = opt
 
     if resp["evidence"]["applied_rules"] and st.session_state.selected != idx:
