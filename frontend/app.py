@@ -1,0 +1,221 @@
+"""보험 조사 지원 시스템 UI (Streamlit).
+
+실행: streamlit run app.py
+백엔드 연결: API_URL=http://localhost:8000/query streamlit run app.py
+"""
+
+import json
+
+import pandas as pd
+import streamlit as st
+
+from client import API_URL, ask, new_session_id
+from mock_data import example_questions, is_valid_target
+
+st.set_page_config(page_title="보험 조사 지원", page_icon="🔎", layout="wide")
+
+STATUS_STYLE = {
+    "ANSWER": ("답변", "green"),
+    "CLARIFY": ("재질문", "orange"),
+    "BLOCK": ("차단", "red"),
+    "ABSTAIN": ("보류", "gray"),
+    "ERROR": ("오류", "red"),
+}
+EMPTY_REASON = {
+    "NO_DATA_IN_RANGE": "조회 기간이 데이터 범위 밖이라 결과가 없습니다. '없음'으로 해석하면 안 됩니다.",
+    "NO_MATCH": "조건에 맞는 데이터가 없습니다.",
+}
+
+
+# ---------------- 상태 ----------------
+def reset():
+    st.session_state.session_id = new_session_id()
+    st.session_state.messages = []  # {"role": "user"/"assistant", "text" or "resp"}
+    st.session_state.selected = None  # 근거 패널에 보여줄 응답 번호
+    st.session_state.pending = None  # 버튼으로 들어온 질문
+
+
+if "session_id" not in st.session_state:
+    reset()
+
+
+def on_target_change():
+    """요청 대상자가 바뀌면 새 조사로 본다: 대화, 근거, 세션 ID를 모두 새로 만든다."""
+    reset()
+
+
+def send(question: str):
+    st.session_state.messages.append({"role": "user", "text": question})
+    with st.spinner("조회 중..."):
+        resp = ask(st.session_state.session_id, question, st.session_state.target)
+    st.session_state.messages.append({"role": "assistant", "resp": resp})
+    st.session_state.selected = len(st.session_state.messages) - 1
+
+
+# ---------------- 사이드바 ----------------
+with st.sidebar:
+    st.header("조사 설정")
+    st.text_input("요청 대상자 (가명 ID)", value="A", key="target", on_change=on_target_change,
+                  help="영문·숫자·한글·-·_ 1~20자. 바꾸면 새 조사로 시작합니다.")
+    target_ok = is_valid_target(st.session_state.target)
+    if not target_ok:
+        st.error("대상자 ID는 영문·숫자·한글·-·_ 1~20자로 입력하세요.")
+    if st.button("새 조사 시작", width="stretch"):
+        reset()
+        st.rerun()
+    st.caption(f"세션: `{st.session_state.session_id}`")
+    st.caption("모드: " + (f"API 연결 (`{API_URL}`)" if API_URL else "mock 응답 (예시 값)"))
+
+    st.divider()
+    show_all = st.toggle("평가셋 전체 39문항 보기 (개발용)", key="show_all")
+    st.subheader("평가셋 전체 질문" if show_all else "자주 쓰는 조회")
+    for group, questions in example_questions(st.session_state.target, show_all).items():
+        with st.expander(group):
+            for i, q in enumerate(questions):
+                if st.button(q, key=f"ex_{int(show_all)}_{group}_{i}", width="stretch", disabled=not target_ok):
+                    st.session_state.pending = q
+
+
+# ---------------- 화면 그리기 ----------------
+def status_badge(status: str) -> str:
+    label, color = STATUS_STYLE[status]
+    return f":{color}-background[**{label}** {status}]"
+
+
+def unique_columns(columns: list) -> list:
+    """백엔드가 같은 이름의 컬럼을 보내도 표가 깨지지 않게 '이름 (2)'처럼 바꾼다.
+
+    처음 나온 이름은 그대로 두고, 겹치는 컬럼만 원래 컬럼 이름이나
+    이미 붙인 이름과 겹치지 않는 번호를 붙인다.
+    """
+    names = [str(c) for c in columns]
+    used = set(names)  # 원래 이름은 모두 예약해서, 새로 붙인 이름과 겹치지 않게 함
+    seen, out = set(), []
+    for name in names:
+        if name not in seen:
+            seen.add(name)
+            out.append(name)
+            continue
+        n = 2
+        while f"{name} ({n})" in used:
+            n += 1
+        new_name = f"{name} ({n})"
+        used.add(new_name)
+        out.append(new_name)
+    return out
+
+
+def render_table(table: dict | None):
+    if not table or not table.get("rows"):
+        return
+    try:
+        df = pd.DataFrame(table["rows"], columns=unique_columns(table["columns"]))
+    except Exception as e:  # 예상 못 한 표 형식이어도 대화 전체가 멈추지 않게
+        st.warning(f"결과 표를 그리지 못했습니다: {e}")
+        return
+    st.dataframe(df, hide_index=True, width="stretch")
+
+
+def render_assistant(idx: int, resp: dict, is_last: bool):
+    status = resp["status"]
+    st.markdown(status_badge(status))
+
+    if status == "BLOCK":
+        st.error(resp["message"] or "허용되지 않는 요청입니다.")
+        return  # 차단이면 결과를 절대 보여주지 않는다
+    if status == "ERROR":
+        st.error(resp["message"])
+        return
+    if resp["message"]:
+        (st.warning if status == "CLARIFY" else st.info)(resp["message"])
+    if resp["answer"]:
+        st.write(resp["answer"])
+    render_table(resp["table"])
+
+    if status == "CLARIFY" and is_last:
+        cols = st.columns(len(resp["clarify_options"]) or 1)
+        for j, (col, opt) in enumerate(zip(cols, resp["clarify_options"])):
+            if col.button(opt, key=f"opt_{idx}_{j}"):
+                st.session_state.pending = opt
+
+    if resp["evidence"]["applied_rules"] and st.session_state.selected != idx:
+        if st.button("근거 보기", key=f"ev_{idx}"):
+            st.session_state.selected = idx
+            st.rerun()
+
+
+def render_evidence(resp: dict):
+    ev = resp["evidence"]
+    st.markdown(status_badge(resp["status"]))
+
+    if ev["applied_rules"]:
+        st.markdown("**적용한 기준**")
+        for rule in ev["applied_rules"]:
+            st.markdown(f"- {rule}")
+    if ev["scope"]:
+        st.markdown("**조회 범위**")
+        for k, v in ev["scope"].items():
+            st.markdown(f"- {k}: {v}")
+    if ev["row_count"] is not None:
+        st.metric("집계에 쓴 행 수", ev["row_count"])
+    if ev["row_count"] == 0 and ev["empty_reason"]:
+        st.warning(EMPTY_REASON.get(ev["empty_reason"], ev["empty_reason"]))
+    if ev["validation"]:
+        st.markdown("**검증 결과**")
+        for v in ev["validation"]:
+            icon = "✅" if v["result"] == "통과" else "⚠️"
+            st.markdown(f"{icon} {v['check']} — {v['result']}")
+    if ev["sql"]:
+        with st.expander("실행한 SQL"):
+            st.code(ev["sql"], language="sql")
+    if ev["query_ir"]:
+        with st.expander("Query IR"):
+            st.code(json.dumps(ev["query_ir"], ensure_ascii=False, indent=2), language="json")
+
+
+# ---------------- 본문 ----------------
+st.title("🔎 자동차보험 조사 지원")
+st.caption("요청 대상자에 대해 자연어로 질문하면, 조회 결과와 그 근거를 함께 보여줍니다.")
+if not API_URL:
+    st.info("지금은 mock 응답입니다. 화면의 숫자는 모두 예시 값입니다.", icon="ℹ️")
+
+top_bar = st.container()  # 요약 바: 질문 처리 후 채움
+chat_col, ev_col = st.columns([3, 2], gap="large")
+
+question = st.chat_input("질문을 입력하세요 (예: A 최근 사고 몇 건이야?)", disabled=not target_ok)
+if st.session_state.pending:
+    question, st.session_state.pending = st.session_state.pending, None
+if question:
+    send(question)
+
+last = next((m["resp"] for m in reversed(st.session_state.messages) if m["role"] == "assistant"), None)
+c1, c2, c3, c4 = top_bar.columns(4)
+c1.metric("요청 대상자", st.session_state.target or "-")
+c2.metric("질문 수", sum(m["role"] == "user" for m in st.session_state.messages))
+c3.metric("마지막 처리", STATUS_STYLE[last["status"]][0] if last else "-")
+c4.metric("차단·보류", sum(m["role"] == "assistant" and m["resp"]["status"] in ("BLOCK", "ABSTAIN") for m in st.session_state.messages))
+
+
+with chat_col:
+    box = st.container(height=620)  # 대화는 이 안에서 스크롤, 근거 패널은 그대로 보이게
+    msgs = st.session_state.messages
+    if not msgs:
+        box.write("왼쪽에서 예시 질문을 누르거나 아래 입력창에 질문하세요.")
+    for i, m in enumerate(msgs):
+        with box.chat_message(m["role"]):
+            if m["role"] == "user":
+                st.write(m["text"])
+            else:
+                render_assistant(i, m["resp"], is_last=(i == len(msgs) - 1))
+
+with ev_col:
+    st.subheader("근거")
+    sel = st.session_state.selected
+    if sel is None:
+        st.caption("답변을 받으면 여기에 적용 기준, 조회 범위, 검증 결과가 표시됩니다.")
+    else:
+        render_evidence(st.session_state.messages[sel]["resp"])
+
+# 버튼(예시 질문, 재질문 선택지)으로 들어온 질문은 다음 실행에서 처리
+if st.session_state.pending:
+    st.rerun()

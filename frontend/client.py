@@ -1,0 +1,120 @@
+"""백엔드와 통신하는 부분.
+
+화면 코드(app.py)는 이 파일의 ask()만 부른다.
+- 환경변수 API_URL이 없으면 mock 응답을 쓴다.
+- API_URL이 있으면 FastAPI 서버로 POST 요청을 보낸다.
+응답 형식이 바뀌면 normalize()만 고치면 된다.
+"""
+
+import os
+import uuid
+
+API_URL = os.getenv("API_URL")  # 예: http://localhost:8000/query
+
+STATUSES = {"ANSWER", "CLARIFY", "BLOCK", "ABSTAIN", "ERROR"}
+
+
+def new_session_id() -> str:
+    return uuid.uuid4().hex[:8]
+
+
+def ask(session_id: str, question: str, target: str | None = None) -> dict:
+    """질문 하나를 보내고 정리된 응답을 돌려준다."""
+    if not API_URL:
+        from mock_data import mock_answer
+
+        return normalize(mock_answer(question, target))
+
+    import requests
+
+    payload = {"session_id": session_id, "question": question, "target": target}
+    try:
+        r = requests.post(API_URL, json=payload, timeout=60)
+        r.raise_for_status()
+        return normalize(r.json())
+    except Exception as e:  # 연결 실패, 타임아웃, 형식 오류 등
+        return normalize({"status": "ERROR", "message": f"백엔드 호출 실패: {e}"})
+
+
+def normalize(resp: dict) -> dict:
+    """응답에 빠진 필드를 기본값으로 채우고, 형식이 어긋난 값은 화면이 깨지지 않게 정리한다.
+
+    백엔드 형식이 바뀌면 여기서 맞춘다.
+    """
+    if not isinstance(resp, dict):
+        resp = {"status": "ERROR", "message": "백엔드 응답 형식이 올바르지 않습니다."}
+
+    status = str(resp.get("status", "ERROR")).upper()
+    if status not in STATUSES:
+        status = "ERROR"
+
+    ev = resp.get("evidence")
+    ev = ev if isinstance(ev, dict) else {}
+    return {
+        "status": status,
+        "answer": _text(resp.get("answer")) or "",
+        "message": _text(resp.get("message")),
+        "clarify_options": _unique_texts(resp.get("clarify_options")),
+        "table": _table(resp.get("table")),  # {"columns": [...], "rows": [[...], ...]} 또는 None
+        "evidence": {
+            "applied_rules": _texts(ev.get("applied_rules")),
+            "scope": ev.get("scope") if isinstance(ev.get("scope"), dict) else {},
+            "row_count": _int(ev.get("row_count")),
+            "empty_reason": _text(ev.get("empty_reason")),  # 0건일 때: "NO_DATA_IN_RANGE" / "NO_MATCH"
+            "validation": _validation(ev.get("validation")),
+            "sql": _text(ev.get("sql")),
+            "query_ir": ev.get("query_ir") if isinstance(ev.get("query_ir"), (dict, list)) else None,
+        },
+    }
+
+
+# ---------- normalize()가 쓰는 정리 함수 ----------
+def _text(value) -> str | None:
+    return None if value is None else str(value)
+
+
+def _texts(value) -> list:
+    """문자열 하나가 오면 목록 하나로 감싼다 (글자 단위로 쪼개지지 않게)."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [str(v) for v in value if v is not None]
+    return [str(value)]
+
+
+def _unique_texts(value) -> list:
+    """재질문 선택지: 같은 선택지가 두 번 오면 하나만 남긴다."""
+    return list(dict.fromkeys(_texts(value)))
+
+
+def _int(value) -> int | None:
+    try:
+        return None if value is None else int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _validation(value) -> list:
+    """검증 결과는 {"check", "result"} 목록으로 맞춘다. 문자열만 오면 결과를 '확인 필요'로 둔다."""
+    out = []
+    for v in value if isinstance(value, list) else []:
+        if isinstance(v, dict):
+            out.append({"check": str(v.get("check", "")), "result": str(v.get("result", "확인 필요"))})
+        elif v is not None:
+            out.append({"check": str(v), "result": "확인 필요"})
+    return out
+
+
+def _table(value) -> dict | None:
+    """표는 컬럼 목록과 행 목록이 있어야 그린다. 행 길이가 컬럼 수와 다르면 맞춰서 자르거나 빈칸을 채운다."""
+    if not isinstance(value, dict):
+        return None
+    columns, rows = value.get("columns"), value.get("rows")
+    if not isinstance(columns, list) or not columns or not isinstance(rows, list):
+        return None
+    width = len(columns)
+    fixed = []
+    for row in rows:
+        row = list(row) if isinstance(row, (list, tuple)) else [row]
+        fixed.append((row + [None] * width)[:width])
+    return {"columns": [str(c) for c in columns], "rows": fixed}
