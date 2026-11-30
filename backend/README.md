@@ -73,6 +73,7 @@ START → guard ─(BLOCK)──────────────────
 
 판단 순서는 **차단 → 범위 → 모호성 → 조회**다. 차단이 먼저라서 "범위 밖 정보가 섞인 질문은 차단 우선"(S3-06) 규칙이 자연스럽게 지켜진다.
 `session_id`는 LangGraph 체크포인터의 `thread_id`로 쓰여 세션별 `history`가 쌓인다 (지금은 메모리 저장이라 서버 재시작 시 사라짐).
+같은 `session_id` 요청이 겹치면 세션 잠금으로 한 번에 한 턴씩 실행한다. 이 잠금은 프로세스 안에서만 유효하므로, 워커를 여러 개 띄우면 공유 저장소(예: PostgreSQL) 기반 체크포인터와 잠금으로 바꿔야 한다.
 
 ## 교체 지점 (`src/query_service/ports.py`)
 
@@ -87,12 +88,12 @@ START → guard ─(BLOCK)──────────────────
 
 ## State 로그 필드
 
-턴마다 `query_service.audit` 로거로 JSON 한 줄을 남긴다 (`graph/state.py`의 `LOG_FIELDS`).
+턴마다 `query_service.audit` 로거로 JSON 한 줄을 표준 출력에 남긴다 (`graph/state.py`의 `LOG_FIELDS`). 로깅 설정은 `logging_config.py` 한 곳에서 하고, `create_app()`이 시작할 때 부른다.
 
 | 필드 | 내용 |
 | --- | --- |
 | `request_id`, `session_id`, `turn`, `received_at`, `pipeline_version` | 추적 정보 |
-| `question`, `target` | 입력 |
+| `question`, `target` | 입력. `question`은 주민등록번호·전화번호·이메일·6자리 이상 숫자를 `[MASKED]`로 가려서 남기고, 개인정보 요청으로 차단된 질문(`BLOCK_PII`)은 `[REDACTED:BLOCK_PII]`로 원문을 남기지 않는다. `target`은 가명 ID라 그대로 남긴다 |
 | `status`, `reason_code`, `applied_rules` | 판단 결과 |
 | `node_trace`, `node_ms`, `latency_ms` | 지나간 노드 순서, 노드별·전체 소요 시간(ms) |
 | `query_ir`, `sql`, `row_count`, `empty_reason`, `validation` | 조회 근거 |

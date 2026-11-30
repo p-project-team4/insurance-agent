@@ -77,6 +77,7 @@ def test_abstain_out_of_range_has_empty_reason(client: TestClient) -> None:
 def test_explicit_year_inside_range_is_not_abstain(client: TestClient) -> None:
     assert post(client, "A 2024년 사고 몇 건이야").json()["status"] == "ANSWER"
     assert post(client, "A 2019년 사고 몇 건이야").json()["status"] == "ABSTAIN"
+    assert post(client, "1999년 사고 보여줘").json()["status"] == "ABSTAIN"
 
 
 @pytest.mark.parametrize(

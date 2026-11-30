@@ -9,12 +9,14 @@ from fastapi.responses import JSONResponse
 
 from query_service import __version__
 from query_service.contracts import QueryRequest, QueryResponse, Status
+from query_service.logging_config import configure_logging
 from query_service.service import QueryService
 
 logger = logging.getLogger("query_service.api")
 
 
 def create_app(service: QueryService | None = None) -> FastAPI:
+    configure_logging()
     app = FastAPI(title="insurance-agent query API", version=__version__)
     app.state.service = service or QueryService()
 

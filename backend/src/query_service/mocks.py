@@ -126,7 +126,8 @@ ABSTAIN_RULES = [
 ]
 
 RELATIVE_THIS_YEAR = _rx(r"올해", r"금년", r"이번\s*(해|달)")
-EXPLICIT_YEAR = re.compile(r"(20\d{2})\s*년")
+# 네 자리 연도는 모두 잡는다 (1999년처럼 2000년대 밖도 범위 검사 대상).
+EXPLICIT_YEAR = re.compile(r"(?<!\d)(\d{4})\s*년")
 
 
 class RuleScopeChecker:
