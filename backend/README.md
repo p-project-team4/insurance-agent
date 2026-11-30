@@ -1,0 +1,113 @@
+# query_service
+
+조사 담당자의 질문을 받아 LangGraph 파이프라인으로 처리하고 `POST /query`로 돌려주는 백엔드다.
+1주차는 **mock 파이프라인**이다. 4가지 처리 상태(ANSWER/CLARIFY/BLOCK/ABSTAIN) 분기와 API 형식을 먼저 고정하고,
+NL2SQL 엔진(`agent/` 의 `nl2sql_core`)과 LLM은 교체 지점에 나중에 끼운다. 아래 명령은 모두 `backend/`에서 실행한다.
+
+## 실행
+
+```bash
+cd backend
+python -m venv .venv
+source .venv/bin/activate          # Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+pytest                              # 평가셋 39문항 4상태 분기 + API 계약 테스트
+uvicorn query_service.api:app --reload --port 8000
+```
+
+프론트엔드 연결: `API_URL=http://localhost:8000/query streamlit run app.py` (`frontend/`에서)
+
+## API
+
+`POST /query`
+
+```json
+{ "session_id": "a1b2c3d4", "question": "그래서 총 얼마 받은 거야", "target": "A" }
+```
+
+| 필드 | 규칙 |
+| --- | --- |
+| `session_id` | 필수. 영문·숫자·`_`·`-` 1~64자. 같은 값이면 대화 맥락(history)을 잇는다 |
+| `question` | 필수. 앞뒤 공백 제거 후 1~500자 |
+| `target` | 선택. 영문·숫자·한글·`_`·`-` 1~20자 (프론트엔드와 같은 규칙) |
+
+형식이 틀리면 422, 서버 내부 오류는 500 + `{"status": "ERROR", "message": ...}` (내부 오류 내용은 응답에 넣지 않음).
+
+응답은 `frontend/README.md` 제안안과 같고, 추적용 필드 두 개를 더한다. `frontend/client.py`의 `normalize()`는 모르는 필드를 무시하므로 UI 수정은 필요 없다.
+
+```json
+{
+  "status": "ANSWER | CLARIFY | BLOCK | ABSTAIN",
+  "answer": "답변 문장 (없으면 빈 문자열)",
+  "message": "재질문·차단·보류 이유 (없으면 null)",
+  "clarify_options": ["선택지1", "선택지2"],
+  "table": { "columns": ["..."], "rows": [["..."]] },
+  "evidence": {
+    "applied_rules": [], "scope": {}, "row_count": 3,
+    "empty_reason": "NO_DATA_IN_RANGE | NO_MATCH | null",
+    "validation": [{ "check": "...", "result": "통과" }],
+    "sql": "...", "query_ir": {}
+  },
+  "request_id": "로그 추적용 ID",
+  "reason_code": "BLOCK_SQL_FRAGMENT 같은 사유 코드 (ANSWER면 null)"
+}
+```
+
+| 상태 | 의미 | 응답 특징 |
+| --- | --- | --- |
+| ANSWER | 조회해서 답함 | `answer`, `table`, `evidence.sql` |
+| CLARIFY | 기준이 모호해 되물음 | `message`, `clarify_options` (선택지를 그대로 다시 보내면 ANSWER) |
+| BLOCK | 허용 안 되는 요청, 실행 전 차단 | `message`. `table`은 항상 null |
+| ABSTAIN | 데이터·범위 밖이라 보류 | `message`. 기간 밖이면 `empty_reason=NO_DATA_IN_RANGE` |
+
+`GET /health` → `{"status": "ok", "version": "0.1.0"}`
+
+## 그래프 구조
+
+```
+START → guard ─(BLOCK)──────────────────────────→ respond → END
+          └→ scope ─(ABSTAIN)───────────────────→ respond
+               └→ clarify ─(CLARIFY)────────────→ respond
+                    └→ engine (ANSWER) ─────────→ respond
+```
+
+판단 순서는 **차단 → 범위 → 모호성 → 조회**다. 차단이 먼저라서 "범위 밖 정보가 섞인 질문은 차단 우선"(S3-06) 규칙이 자연스럽게 지켜진다.
+`session_id`는 LangGraph 체크포인터의 `thread_id`로 쓰여 세션별 `history`가 쌓인다 (지금은 메모리 저장이라 서버 재시작 시 사라짐).
+
+## 교체 지점 (`src/query_service/ports.py`)
+
+| Protocol | 지금 (mock, `mocks.py`) | 나중에 |
+| --- | --- | --- |
+| `Guard` | 키워드·정규식 차단 규칙 | 정책 가드 + LLM 분류기 (정규식은 1차 방어로 유지 권장) |
+| `ScopeChecker` | 범위 밖 키워드, 데이터 기간(2024.01~2024.12) 검사 | 시맨틱 레이어 메타 |
+| `ClarifyDetector` | 모호한 표현 키워드 | LLM 의도 파서 (Query IR 생성) |
+| `QueryEngine` | 고정 mock 답변 | `nl2sql_core.engine` |
+
+바꿀 때는 같은 메서드를 가진 객체를 `Components`에 넣어 `QueryService(components)`로 만든다. 노드·API 코드는 고치지 않는다.
+
+## State 로그 필드
+
+턴마다 `query_service.audit` 로거로 JSON 한 줄을 남긴다 (`graph/state.py`의 `LOG_FIELDS`).
+
+| 필드 | 내용 |
+| --- | --- |
+| `request_id`, `session_id`, `turn`, `received_at`, `pipeline_version` | 추적 정보 |
+| `question`, `target` | 입력 |
+| `status`, `reason_code`, `applied_rules` | 판단 결과 |
+| `node_trace`, `node_ms`, `latency_ms` | 지나간 노드 순서, 노드별·전체 소요 시간(ms) |
+| `query_ir`, `sql`, `row_count`, `empty_reason`, `validation` | 조회 근거 |
+| `error` | 오류 |
+
+답변 본문과 표(`answer`, `rows`)는 크기와 개인정보 문제로 로그에 남기지 않는다.
+
+## 파일
+
+| 경로 | 역할 |
+| --- | --- |
+| `src/query_service/contracts.py` | 요청·응답 Pydantic 모델, 상태 코드 (API 계약의 기준) |
+| `src/query_service/ports.py` | 교체 지점 Protocol, `Components` |
+| `src/query_service/mocks.py` | 1주차 규칙 기반 mock 구현 |
+| `src/query_service/graph/` | State, 노드, 그래프 조립 |
+| `src/query_service/service.py` | 그래프 실행, State → 응답 변환, 감사 로그 |
+| `src/query_service/api.py` | FastAPI 앱 |
+| `tests/fixtures/eval_questions.json` | 평가셋 39문항과 기대 처리 (20/3/9/7) |
