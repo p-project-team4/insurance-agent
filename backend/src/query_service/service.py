@@ -91,6 +91,8 @@ PII_PATTERNS = [
     re.compile(r"\d{6}\s*-?\s*[1-4]\d{6}"),  # 주민등록번호
     re.compile(r"01[016789]\s*-?\s*\d{3,4}\s*-?\s*\d{4}"),  # 휴대전화 번호
     re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"),  # 이메일
+    re.compile(r"\d{4}[\s-]\d{4}[\s-]\d{4}[\s-]\d{1,4}"),  # 구분자 있는 카드번호
+    re.compile(r"\d{3,6}-\d{2,6}-\d{3,8}"),  # 구분자 있는 계좌번호 (날짜 YYYY-MM-DD는 제외)
     re.compile(r"\d{6,}"),  # 그 밖의 긴 숫자 (계좌·카드·전화번호 등)
 ]
 MASK = "[MASKED]"

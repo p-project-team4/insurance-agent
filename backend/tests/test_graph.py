@@ -153,12 +153,21 @@ def test_same_session_requests_are_serialized() -> None:
         ("주민번호 900101-1234567 사고 보여줘", "900101-1234567"),
         ("a.b@example.com 으로 청구한 건", "a.b@example.com"),
         ("계좌 1234567890 지급 보여줘", "1234567890"),
+        ("A 결제 4111-1111-1111-1111 지급 내역", "4111-1111-1111-1111"),
+        ("카드 4111 1111 1111 1111 확인", "4111 1111 1111 1111"),
+        ("계좌 110-123-456789 입금", "110-123-456789"),
     ],
 )
 def test_audit_log_masks_pii_in_question(question: str, hidden: str) -> None:
     record = build_log_record({"question": question, "reason_code": None})
     assert hidden not in record["question"]
     assert "[MASKED]" in record["question"]
+
+
+def test_audit_log_keeps_dates() -> None:
+    """날짜는 개인정보가 아니므로 가리지 않는다 (기간 질문 분석에 필요)."""
+    record = build_log_record({"question": "2024-03-15 사고 보여줘", "reason_code": None})
+    assert record["question"] == "2024-03-15 사고 보여줘"
 
 
 def test_audit_log_redacts_pii_block(

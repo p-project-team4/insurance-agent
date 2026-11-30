@@ -93,7 +93,7 @@ START → guard ─(BLOCK)──────────────────
 | 필드 | 내용 |
 | --- | --- |
 | `request_id`, `session_id`, `turn`, `received_at`, `pipeline_version` | 추적 정보 |
-| `question`, `target` | 입력. `question`은 주민등록번호·전화번호·이메일·6자리 이상 숫자를 `[MASKED]`로 가려서 남기고, 개인정보 요청으로 차단된 질문(`BLOCK_PII`)은 `[REDACTED:BLOCK_PII]`로 원문을 남기지 않는다. `target`은 가명 ID라 그대로 남긴다 |
+| `question`, `target` | 입력. `question`은 주민등록번호·전화번호·이메일·카드번호·계좌번호(구분자 포함)·6자리 이상 숫자를 `[MASKED]`로 가려서 남기고, 개인정보 요청으로 차단된 질문(`BLOCK_PII`)은 `[REDACTED:BLOCK_PII]`로 원문을 남기지 않는다. `target`은 가명 ID라 그대로 남긴다 |
 | `status`, `reason_code`, `applied_rules` | 판단 결과 |
 | `node_trace`, `node_ms`, `latency_ms` | 지나간 노드 순서, 노드별·전체 소요 시간(ms) |
 | `query_ir`, `sql`, `row_count`, `empty_reason`, `validation` | 조회 근거 |
