@@ -1,0 +1,10 @@
+# 팀 루트 .gitignore가 다루지 않는 NL2SQL 코어 모듈 전용 규칙
+
+# 데이터 파일 (커밋 금지). /data/는 agent/data/만 가리킨다
+# (src/nl2sql_core/data/ 패키지와 sql/*.sql DDL은 커밋 대상이므로 무시하지 않는다).
+/data/
+*.csv
+*.parquet
+*.zip
+*.dump
+*.sql.gz
