@@ -78,9 +78,9 @@ def render_report_panel(target: str, session_id: str | None) -> None:
             c2.button("✕", key=f"rm_report_{i}", on_click=_remove, args=(i,), help="보고서에서 빼기",
                       width="stretch")
         request_no = st.text_input("요청 번호 (선택)", key="report_request_no", placeholder="예: SIU-2024-001")
-        include_sql = st.checkbox("SQL 포함 (내부 확인용)", value=False, key="report_include_sql")
+        st.caption("차단된 요청은 보고서에 질문 원문 없이 사유만 들어갑니다. SQL은 넣지 않습니다.")
 
-    md = build_report(items, target, session_id, request_no or None, include_sql)
+    md = build_report(items, target, session_id, request_no or None)
     with tab_preview:
         with st.container(height=420):
             st.markdown(md)

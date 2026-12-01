@@ -2,10 +2,11 @@
 
 대화 중 "보고서에 추가"로 담은 응답(정규화된 응답, client.normalize 결과)을 모아 마크다운 초안을 만든다.
 - ANSWER  → "확인된 사항": 답변 문장 + 결과 표 + 근거(적용 기준, 조회 범위, 행 수, 검증)
-- BLOCK / ABSTAIN → "제공하지 않은 항목": 질문과 사유
+- BLOCK / ABSTAIN → "제공하지 않은 항목": 사유 (BLOCK은 질문 원문을 싣지 않음: 식별정보가 들어 있을 수 있음)
 - CLARIFY → 담지 않음 (선택지를 고른 뒤의 응답을 담는다)
 
 사기 여부나 지급 여부 판단 문장은 넣지 않는다. 이 초안은 조회 결과 정리용이다.
+SQL은 내부 확인용이라 보고서에 넣지 않는다 (근거 패널에서 확인).
 """
 
 from __future__ import annotations
@@ -127,8 +128,11 @@ def _evidence_md(ev: dict, request_id: str | None) -> str:
 
 # ---------- 보고서 ----------
 
+BLOCKED_QUESTION = "차단된 요청 (질문 원문 생략)"
+
+
 def build_report(items: list[dict], target: str, session_id: str | None = None,
-                 request_no: str | None = None, include_sql: bool = False) -> str:
+                 request_no: str | None = None) -> str:
     """담은 항목으로 회신 보고서 초안(마크다운)을 만든다."""
     answered = [it for it in items if it.get("status") == "ANSWER"]
     withheld = [it for it in items if it.get("status") in ("BLOCK", "ABSTAIN")]
@@ -163,8 +167,6 @@ def build_report(items: list[dict], target: str, session_id: str | None = None,
         ev = _evidence_md(it.get("evidence") or {}, it.get("request_id"))
         if ev:
             out += ["**근거**", "", ev, ""]
-        if include_sql and (it.get("evidence") or {}).get("sql"):
-            out += ["```sql", str(it["evidence"]["sql"]).strip(), "```", ""]
 
     out.append("## 2. 제공하지 않은 항목")
     out.append("")
@@ -180,13 +182,16 @@ def build_report(items: list[dict], target: str, session_id: str | None = None,
                 code = it["reason_code"]
                 tag = f"{REASON_LABELS[code]} · {code}" if code in REASON_LABELS else code
                 reason = f"[{tag}] {reason}"
-            out.append(f"| {_esc(it['question'])} | {_STATUS_LABEL[it['status']]} | {_esc(reason)} |")
+            # 차단된 요청은 질문에 식별정보가 들어 있을 수 있어 원문을 싣지 않는다 (백엔드 감사 로그와 같은 원칙)
+            question = BLOCKED_QUESTION if it["status"] == "BLOCK" else it["question"]
+            out.append(f"| {_esc(question)} | {_STATUS_LABEL[it['status']]} | {_esc(reason)} |")
         out.append("")
 
     out.append("## 3. 유의사항")
     out.append("")
     out.append("- 이 문서는 요청 대상자에 대한 데이터 조회 결과를 정리한 초안이며, 사기 여부나 보험금 지급 여부를 판단하지 않습니다.")
     out.append("- 각 수치는 표시된 조회 범위와 적용 기준 안에서만 유효합니다.")
+    out.append("- 차단된 요청은 식별정보가 포함될 수 있어 질문 원문을 싣지 않았습니다.")
     out.append("- 회신 전에 담당자가 내용을 확인하고 수정해야 합니다.")
     out.append("")
     return "\n".join(out)

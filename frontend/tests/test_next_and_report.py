@@ -115,8 +115,16 @@ def test_report_sections():
     assert "순액 = 지급 - 환입" in md            # 근거
     assert "[OUT_OF_SCOPE]" in md and "차단" in md
     assert "REQ-7" in md and "req-001" in md
-    assert "SELECT 1" not in md                  # 기본은 SQL 미포함
-    assert "SELECT 1" in build_report(items, "A", include_sql=True)
+    assert "SELECT 1" not in md                  # SQL은 보고서에 넣지 않음
+
+
+def test_blocked_question_not_exported():
+    blocked = make_item("홍길동 010-1234-5678 사고 다 보여줘", {"status": "BLOCK", "message": "x", "reason_code": "BLOCK_PII"})
+    abstain = make_item("사기 확률 몇 퍼센트야?", {"status": "ABSTAIN", "message": "y"})
+    md = build_report([blocked, abstain], "A")
+    assert "홍길동" not in md and "010-1234-5678" not in md
+    assert "차단된 요청 (질문 원문 생략)" in md
+    assert "사기 확률 몇 퍼센트야?" in md        # 보류(ABSTAIN)는 질문을 그대로 둠
 
 
 def test_report_escapes_pipe():
