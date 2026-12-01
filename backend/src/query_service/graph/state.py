@@ -1,0 +1,123 @@
+"""LangGraph State 정의와 로그 필드.
+
+State는 두 부분으로 나뉜다.
+- 대화 단위(세션 내내 유지): session_id, history
+- 턴 단위(질문마다 새로 시작): 나머지 전부. new_turn_state()로 매번 초기화한다.
+
+체크포인터가 session_id(thread_id)별로 State를 저장하므로, 턴 단위 필드를 초기화하지 않으면
+이전 질문의 값이 남는다. 그래서 그래프를 부를 때는 항상 new_turn_state()로 입력을 만든다.
+"""
+
+from __future__ import annotations
+
+import operator
+import uuid
+from datetime import UTC, datetime
+from typing import Annotated, Any, TypedDict
+
+PIPELINE_VERSION = "mock-0.1"
+
+# 감사 로그(JSON 한 줄)에 남기는 필드.
+# 응답 본문(answer, table)은 크기와 개인정보 문제로 남기지 않는다.
+LOG_FIELDS = (
+    "request_id",
+    "session_id",
+    "turn",
+    "received_at",
+    "pipeline_version",
+    "question",
+    "target",
+    "status",
+    "reason_code",
+    "node_trace",
+    "node_ms",
+    "applied_rules",
+    "query_ir",
+    "sql",
+    "row_count",
+    "empty_reason",
+    "validation",
+    "error",
+    "latency_ms",
+)
+
+
+class Turn(TypedDict):
+    """history에 쌓는 이전 턴 요약. 후속 질문 해석(맥락 잇기)에 쓴다."""
+
+    question: str
+    status: str
+    reason_code: str | None
+    query_ir: dict[str, Any] | None
+
+
+class GraphState(TypedDict, total=False):
+    # ---- 대화 단위
+    session_id: str
+    history: Annotated[list[Turn], operator.add]  # 노드가 [turn]을 돌려주면 뒤에 붙는다
+
+    # ---- 턴 입력
+    request_id: str
+    turn: int
+    received_at: str
+    pipeline_version: str
+    question: str
+    target: str | None
+
+    # ---- 판단 결과 (BLOCK/ABSTAIN/CLARIFY 노드가 채움)
+    status: str | None
+    reason_code: str | None
+    message: str | None
+    clarify_options: list[str]
+
+    # ---- 조회 결과 (engine 노드가 채움)
+    answer: str
+    columns: list[str]
+    rows: list[list[Any]]
+    sql: str | None
+    query_ir: dict[str, Any] | None
+    row_count: int | None
+    empty_reason: str | None
+    applied_rules: list[str]
+    scope: dict[str, str]
+    validation: list[dict[str, str]]
+
+    # ---- 실행 기록 (로그용)
+    node_trace: list[str]  # 지나간 노드 이름 순서 (턴마다 초기화)
+    node_ms: dict[str, float]  # 노드별 소요 시간(ms)
+    error: str | None
+    latency_ms: float | None
+
+
+def new_turn_state(session_id: str, question: str, target: str | None, turn: int) -> dict[str, Any]:
+    """턴 단위 필드를 모두 기본값으로 채운 그래프 입력.
+
+    history는 넣지 않는다 (체크포인트에 쌓인 값을 그대로 이어 쓴다).
+    """
+    return {
+        "session_id": session_id,
+        "request_id": uuid.uuid4().hex,
+        "turn": turn,
+        "received_at": datetime.now(UTC).isoformat(timespec="milliseconds"),
+        "pipeline_version": PIPELINE_VERSION,
+        "question": question,
+        "target": target,
+        "status": None,
+        "reason_code": None,
+        "message": None,
+        "clarify_options": [],
+        "answer": "",
+        "columns": [],
+        "rows": [],
+        "sql": None,
+        "query_ir": None,
+        "row_count": None,
+        "empty_reason": None,
+        "applied_rules": [],
+        "scope": {},
+        "validation": [],
+        "node_trace": [],
+        "node_ms": {},
+        "error": None,
+        "latency_ms": None,
+    }
