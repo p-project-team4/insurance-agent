@@ -9,8 +9,11 @@ import json
 import pandas as pd
 import streamlit as st
 
-from client import API_URL, ask, new_session_id
+from client import API_URL, QUESTION_MAX_LEN, ask, new_session_id
 from mock_data import example_questions, is_valid_target
+from reason_codes import reason_label
+from ui_extras import (clear_report, init_report_state, render_add_to_report,
+                       render_next_questions, render_report_panel)
 
 st.set_page_config(page_title="보험 조사 지원", page_icon="🔎", layout="wide")
 
@@ -33,15 +36,27 @@ def reset():
     st.session_state.messages = []  # {"role": "user"/"assistant", "text" or "resp"}
     st.session_state.selected = None  # 근거 패널에 보여줄 응답 번호
     st.session_state.pending = None  # 버튼으로 들어온 질문
+    clear_report()  # 회신 보고서 초안도 새 조사와 함께 비움
 
 
 if "session_id" not in st.session_state:
     reset()
+init_report_state()
 
 
 def on_target_change():
     """요청 대상자가 바뀌면 새 조사로 본다: 대화, 근거, 세션 ID를 모두 새로 만든다."""
     reset()
+
+
+def pick_question(question: str):
+    """버튼(다음 질문 추천)으로 고른 질문을 다음 실행에서 보낸다. 예시 질문 버튼과 같은 방식."""
+    st.session_state.pending = question
+
+
+def asked_until(idx: int) -> list[str]:
+    """idx번 메시지까지 사용자가 한 질문 목록 (오래된 순)."""
+    return [m["text"] for m in st.session_state.messages[: idx + 1] if m["role"] == "user"]
 
 
 def send(question: str):
@@ -105,11 +120,25 @@ def unique_columns(columns: list) -> list:
     return out
 
 
+def fix_mixed_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """한 열에 글자와 숫자가 섞여 있으면 그 열만 글자로 바꾼다.
+
+    섞인 열은 표 변환(Arrow)에 실패해 터미널에 경고가 계속 찍힌다. 숫자만 있는 열은 그대로 둬서 정렬이 된다.
+    """
+    for col in df.columns:
+        if df[col].dtype == object:
+            kinds = {type(v) for v in df[col] if v is not None}
+            if len(kinds) > 1:
+                df[col] = df[col].map(lambda v: "" if v is None else str(v))
+    return df
+
+
 def render_table(table: dict | None):
     if not table or not table.get("rows"):
         return
     try:
         df = pd.DataFrame(table["rows"], columns=unique_columns(table["columns"]))
+        df = fix_mixed_columns(df)
     except Exception as e:  # 예상 못 한 표 형식이어도 대화 전체가 멈추지 않게
         st.warning(f"결과 표를 그리지 못했습니다: {e}")
         return
@@ -120,14 +149,19 @@ def render_assistant(idx: int, resp: dict, is_last: bool):
     status = resp["status"]
     st.markdown(status_badge(status))
 
+    reason = reason_label(resp.get("reason_code"))
     if status == "BLOCK":
         st.error(resp["message"] or "허용되지 않는 요청입니다.")
+        if reason:
+            st.caption(f"사유: {reason}")
         return  # 차단이면 결과를 절대 보여주지 않는다
     if status == "ERROR":
         st.error(resp["message"])
         return
     if resp["message"]:
         (st.warning if status == "CLARIFY" else st.info)(resp["message"])
+    if reason:
+        st.caption(f"사유: {reason}")
     if resp["answer"]:
         st.write(resp["answer"])
     render_table(resp["table"])
@@ -165,6 +199,10 @@ def render_evidence(resp: dict):
         for v in ev["validation"]:
             icon = "✅" if v["result"] == "통과" else "⚠️"
             st.markdown(f"{icon} {v['check']} — {v['result']}")
+    if resp.get("reason_code"):
+        st.caption(f"사유: {reason_label(resp['reason_code'])}")
+    if resp.get("request_id"):
+        st.caption(f"요청 ID: `{resp['request_id']}`")
     if ev["sql"]:
         with st.expander("실행한 SQL"):
             st.code(ev["sql"], language="sql")
@@ -182,7 +220,8 @@ if not API_URL:
 top_bar = st.container()  # 요약 바: 질문 처리 후 채움
 chat_col, ev_col = st.columns([3, 2], gap="large")
 
-question = st.chat_input("질문을 입력하세요 (예: A 최근 사고 몇 건이야?)", disabled=not target_ok)
+question = st.chat_input("질문을 입력하세요 (예: A 최근 사고 몇 건이야?)", disabled=not target_ok,
+                         max_chars=QUESTION_MAX_LEN)
 if st.session_state.pending:
     question, st.session_state.pending = st.session_state.pending, None
 if question:
@@ -206,7 +245,13 @@ with chat_col:
             if m["role"] == "user":
                 st.write(m["text"])
             else:
-                render_assistant(i, m["resp"], is_last=(i == len(msgs) - 1))
+                is_last = i == len(msgs) - 1
+                render_assistant(i, m["resp"], is_last=is_last)
+                asked = asked_until(i)
+                render_add_to_report(asked, m["resp"], st.session_state.target, key=str(i))
+                if is_last:
+                    render_next_questions(asked, m["resp"], st.session_state.target,
+                                          on_pick=pick_question, key=str(i), disabled=not target_ok)
 
 with ev_col:
     st.subheader("근거")
@@ -215,6 +260,9 @@ with ev_col:
         st.caption("답변을 받으면 여기에 적용 기준, 조회 범위, 검증 결과가 표시됩니다.")
     else:
         render_evidence(st.session_state.messages[sel]["resp"])
+
+    st.divider()
+    render_report_panel(st.session_state.target, st.session_state.session_id)
 
 # 버튼(예시 질문, 재질문 선택지)으로 들어온 질문은 다음 실행에서 처리
 if st.session_state.pending:

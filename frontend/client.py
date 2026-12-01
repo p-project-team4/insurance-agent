@@ -10,6 +10,7 @@ import os
 import uuid
 
 API_URL = os.getenv("API_URL")  # 예: http://localhost:8000/query
+QUESTION_MAX_LEN = 500  # 백엔드 contracts.QUESTION_MAX_LEN과 같게
 
 STATUSES = {"ANSWER", "CLARIFY", "BLOCK", "ABSTAIN", "ERROR"}
 
@@ -30,10 +31,31 @@ def ask(session_id: str, question: str, target: str | None = None) -> dict:
     payload = {"session_id": session_id, "question": question, "target": target}
     try:
         r = requests.post(API_URL, json=payload, timeout=60)
-        r.raise_for_status()
+    except requests.Timeout:
+        return _error("응답 시간이 60초를 넘었습니다. 잠시 후 다시 시도하세요.")
+    except requests.ConnectionError:
+        return _error(f"백엔드에 연결할 수 없습니다. 서버가 켜져 있는지 확인하세요 ({API_URL}).")
+    except Exception as e:  # 그 밖의 요청 오류
+        return _error(f"백엔드 호출 실패: {e}")
+
+    if r.status_code == 422:  # 요청 형식 오류 (질문 길이, 대상자 ID 형식 등)
+        return _error(f"질문 형식이 올바르지 않습니다. 질문은 1~{QUESTION_MAX_LEN}자, "
+                      "대상자 ID는 영문·숫자·한글·-·_ 1~20자로 입력하세요.")
+    if r.status_code >= 400:
+        try:  # 백엔드는 500일 때도 {"status": "ERROR", "message": ...}를 보낸다
+            body = r.json()
+            msg = body.get("message") if isinstance(body, dict) else None
+        except ValueError:
+            msg = None
+        return _error(msg or f"백엔드 오류 (HTTP {r.status_code}). 잠시 후 다시 시도하세요.")
+    try:
         return normalize(r.json())
-    except Exception as e:  # 연결 실패, 타임아웃, 형식 오류 등
-        return normalize({"status": "ERROR", "message": f"백엔드 호출 실패: {e}"})
+    except ValueError:
+        return _error("백엔드 응답을 읽을 수 없습니다 (JSON 형식 아님).")
+
+
+def _error(message: str) -> dict:
+    return normalize({"status": "ERROR", "message": message})
 
 
 def normalize(resp: dict) -> dict:
@@ -56,6 +78,8 @@ def normalize(resp: dict) -> dict:
         "message": _text(resp.get("message")),
         "clarify_options": _unique_texts(resp.get("clarify_options")),
         "table": _table(resp.get("table")),  # {"columns": [...], "rows": [[...], ...]} 또는 None
+        "reason_code": _text(resp.get("reason_code")),  # BLOCK·ABSTAIN 이유 코드 (백엔드 PR #10)
+        "request_id": _text(resp.get("request_id")),  # 감사 로그에서 찾을 때 쓰는 요청 ID
         "evidence": {
             "applied_rules": _texts(ev.get("applied_rules")),
             "scope": ev.get("scope") if isinstance(ev.get("scope"), dict) else {},
