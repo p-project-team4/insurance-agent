@@ -25,6 +25,19 @@ def test_catalog_and_request_are_passed():
     assert result.query_ir.metrics == ["demo_count"]
 
 
+def test_prompt_grounds_query_ir_in_request():
+    interpreter = Mock(side_effect=mock_interpreter)
+    resolve(SAMPLE, interpreter)
+    prompt, _ = interpreter.call_args.args
+    instructions = " ".join(prompt.split("<CATALOG>", 1)[0].split())
+
+    assert "subject에는 요청 JSON의 target_id를 그대로 복사한다." in instructions
+    assert "역할 근거가 없으면 null을 반환한다." in instructions
+    assert "요청한 항목이 없으면 []를 반환한다." in instructions
+    assert "집계를 나눌 기준이 없으면 []를 반환한다." in instructions
+    assert "조회 기간이 없으면 null을 반환한다." in instructions
+
+
 @pytest.mark.parametrize(
     "status,extra",
     [
