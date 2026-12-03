@@ -162,6 +162,12 @@ def make_nodes(
 
     def retry(state: GraphState) -> dict[str, Any]:
         """실패 사유를 쌓고 재해석 횟수를 센다. 한도를 넘으면 ABSTAIN으로 끝낸다."""
+        # TODO(재해석): 지금은 질의 해석 노드가 없어 retry가 engine으로 돌아간다.
+        #   시맨틱 레이어 어댑터(semantic_layer.resolve → Decision/QueryIR 변환)를 붙이면
+        #   retry가 해석 노드로 돌아가 feedback(이전 실패 사유)을 previous_ir와 함께
+        #   넘기도록 바꿀 것.
+        #   상한은 config.MAX_REINTERPRET_RETRIES=2(처음 포함 3회),
+        #   근거: Self-Refine·LitE-SQL 등에서 개선은 첫 1~2회에 집중.
         failure = state["failure"] or {}
         reasons = [*state.get("retry_reasons", []), failure.get("code", "UNKNOWN")]
         count = state.get("retry_count", 0)
