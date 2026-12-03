@@ -52,11 +52,18 @@ def _retry(message: str) -> CompileError:
 def _target(ir: QueryIR, scope: Scope) -> int:
     """대상 번호를 숫자로 바꾸고 권한 범위를 확인한다. 메시지에 값을 넣지 않는다."""
     s = ir.subject
-    if not (s.isascii() and s.isdigit()) or int(s) not in scope.allowed_join_sns:
-        raise CompileError(
-            Status.BLOCK, BLOCK_SCOPE_VIOLATION, "대상이 허용된 조회 범위 밖이거나 형식이 틀립니다."
-        )
-    return int(s)
+    blocked = CompileError(
+        Status.BLOCK, BLOCK_SCOPE_VIOLATION, "대상이 허용된 조회 범위 밖이거나 형식이 틀립니다."
+    )
+    if not (s.isascii() and s.isdigit()):
+        raise blocked
+    try:
+        sn = int(s)
+    except ValueError:  # 4300자리를 넘는 숫자 문자열
+        raise blocked from None
+    if sn not in scope.allowed_join_sns:
+        raise blocked
+    return sn
 
 
 def _ordered_unique(items: list[str]) -> list[str]:

@@ -292,6 +292,14 @@ def test_subject_not_numeric_block():
         assert (ei.value.status, ei.value.reason_code) == (Status.BLOCK, "BLOCK_SCOPE_VIOLATION")
 
 
+def test_subject_too_long_digits_block():
+    # 파이썬은 4300자리가 넘는 숫자 문자열을 int 로 바꾸면 ValueError 를 낸다.
+    with pytest.raises(CompileError) as ei:
+        compile_ir(ir(subject="9" * 5000), Scope(allowed_join_sns=frozenset({1})))
+    assert (ei.value.status, ei.value.reason_code) == (Status.BLOCK, "BLOCK_SCOPE_VIOLATION")
+    assert "9999" not in str(ei.value)
+
+
 def test_subject_out_of_scope_block():
     with pytest.raises(CompileError) as ei:
         compile_ir(ir(subject="9000999"), SCOPE)
