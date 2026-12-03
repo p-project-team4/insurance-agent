@@ -48,6 +48,11 @@ def build_graph(
         "engine", route_after_check("validate_result"), ["respond", "retry", "validate_result"]
     )
     g.add_conditional_edges("validate_result", route_after_check("respond"), ["respond", "retry"])
+    # TODO(재해석): 지금은 질의 해석 노드가 없어 retry가 engine으로 돌아간다.
+    #   시맨틱 레이어 어댑터(semantic_layer.resolve → Decision/QueryIR 변환)를 붙이면
+    #   retry가 해석 노드로 돌아가 feedback(이전 실패 사유)을 previous_ir와 함께 넘기도록 바꿀 것.
+    #   상한은 config.MAX_REINTERPRET_RETRIES=2(처음 포함 3회),
+    #   근거: Self-Refine·LitE-SQL 등에서 개선은 첫 1~2회에 집중.
     g.add_conditional_edges("retry", route_after("engine"), ["respond", "engine"])
     g.add_edge("respond", END)
 
