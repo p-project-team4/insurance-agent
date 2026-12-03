@@ -1,3 +1,15 @@
 demo_count:
-  label: 합성 사고 건수
-  definition: 지정 대상에 해당하는 합성 사건의 개수
+  id: demo_count
+  name: 합성 사고 건수
+  description: 지정 대상에 해당하는 합성 사건의 개수
+  entity: demo_event
+  calculation:
+    kind: aggregate
+    operation: count_rows
+  unit: 건
+  default_time_dimension: demo_month
+  allowed_filters: [demo_month]
+  allowed_group_by: [demo_month]
+  null_policy: ignore
+  rule_refs: [demo_scope]
+  status: active

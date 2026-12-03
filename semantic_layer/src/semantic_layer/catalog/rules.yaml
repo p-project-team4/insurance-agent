@@ -1,2 +1,12 @@
 demo_scope:
+  id: demo_scope
+  name: 합성 조회 대상 범위
   description: 요청한 가명 대상의 합성 사건만 집계한다.
+  type: semantic
+  scope:
+    entities: [demo_event]
+  stage: interpretation
+  executor: llm
+  params:
+    instruction: 요청의 조사 대상을 조회 의도에 그대로 유지한다.
+  status: active

@@ -1,25 +1,40 @@
 from pydantic import ValidationError
 
 from .models import SemanticResult
-from .service import Interpreter, build_prompt, load_catalog
+from .service import (
+    BUNDLED_CATALOG,
+    CatalogPrompt,
+    Interpreter,
+    build_prompt,
+    load_catalog,
+)
 
 
 def claude_interpreter(model: str, *, client=None) -> Interpreter:
     """공유용 합성 카탈로그 전용. 호출자는 승인된 입력만 제공한다."""
+    bundled_dir = BUNDLED_CATALOG
+    if bundled_dir.resolve() != bundled_dir:
+        raise ValueError(
+            "번들 합성 카탈로그 디렉터리에 심볼릭 링크를 사용할 수 없습니다."
+        )
+    allowed_prompt = build_prompt(load_catalog(bundled_dir))
     if client is None:
         from anthropic import Anthropic
 
         client = Anthropic()
-    allowed_prompt = build_prompt(load_catalog())
 
     def interpret(prompt: str, request_json: str) -> SemanticResult:
-        if prompt != allowed_prompt:
+        if (
+            not isinstance(prompt, CatalogPrompt)
+            or prompt.catalog_dir != bundled_dir
+            or prompt != allowed_prompt
+        ):
             raise ValueError("Claude 어댑터는 번들 합성 카탈로그만 허용합니다.")
         try:
             message = client.messages.parse(
                 model=model,
                 max_tokens=1024,
-                system=prompt,
+                system=str(prompt),
                 messages=[{"role": "user", "content": request_json}],
                 output_format=SemanticResult,
             )
