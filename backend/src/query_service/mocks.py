@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 
+from query_service import config
 from query_service.contracts import EmptyReason
 from query_service.ports import Components, Decision, EngineResult
 
@@ -127,20 +128,25 @@ ABSTAIN_RULES = [
 
 RELATIVE_THIS_YEAR = _rx(r"올해", r"금년", r"이번\s*(해|달)")
 # 네 자리 연도는 모두 잡는다 (1999년처럼 2000년대 밖도 범위 검사 대상).
-EXPLICIT_YEAR = re.compile(r"(?<!\d)(\d{4})\s*년")
+# 바로 뒤에 "M월"이 붙어 있으면 월까지 읽는다 (예: "2018년 3월", "2020년7월").
+EXPLICIT_YEAR_MONTH = re.compile(r"(?<!\d)(\d{4})\s*년(?:\s*(\d{1,2})\s*월)?")
 
 
 class RuleScopeChecker:
-    """지원 항목과 데이터 기간을 검사한다. 데이터 기간은 실제 DB 메타가 생기면 거기서 읽는다."""
+    """지원 항목과 데이터 기간을 검사한다.
+
+    데이터 기간 기본값은 config.py(DATA_START, DATA_END) 한 곳에서 읽는다.
+    실제 DB 메타가 생기면 거기서 읽도록 바꾼다.
+    """
 
     def __init__(
         self,
-        data_start: date = date(2024, 1, 1),
-        data_end: date = date(2024, 12, 31),
+        data_start: date | None = None,
+        data_end: date | None = None,
         today: Callable[[], date] = date.today,
     ) -> None:
-        self.data_start = data_start
-        self.data_end = data_end
+        self.data_start = data_start or config.DATA_START
+        self.data_end = data_end or config.DATA_END
         self.today = today
 
     def check(self, question: str, target: str | None, history: list[dict]) -> Decision:
@@ -149,11 +155,24 @@ class RuleScopeChecker:
             return decision
         return self._check_period(question)
 
+    def _in_range(self, year: int, month: int | None) -> bool:
+        """월이 있으면 (연, 월)로, 연도만 있으면 그 해가 데이터 기간과 겹치는지로 판단한다."""
+        if month is None:
+            return self.data_start.year <= year <= self.data_end.year
+        start = (self.data_start.year, self.data_start.month)
+        end = (self.data_end.year, self.data_end.month)
+        return start <= (year, month) <= end
+
     def _check_period(self, question: str) -> Decision:
-        years: list[int] = [int(y) for y in EXPLICIT_YEAR.findall(question)]
+        mentions: list[tuple[int, int | None]] = []
+        for year, month in EXPLICIT_YEAR_MONTH.findall(question):
+            m = int(month) if month else None
+            if m is not None and not 1 <= m <= 12:
+                m = None  # "2019년 13월" 같은 잘못된 월은 연도만 본다
+            mentions.append((int(year), m))
         if RELATIVE_THIS_YEAR.search(question):
-            years.append(self.today().year)
-        out_of_range = [y for y in years if not self.data_start.year <= y <= self.data_end.year]
+            mentions.append((self.today().year, None))
+        out_of_range = [ym for ym in mentions if not self._in_range(*ym)]
         if not out_of_range:
             return Decision.passed()
         period = f"{self.data_start:%Y.%m}~{self.data_end:%Y.%m}"
