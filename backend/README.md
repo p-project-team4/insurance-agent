@@ -80,7 +80,7 @@ START → guard ─(BLOCK)──────────────────
 | Protocol | 지금 (mock, `mocks.py`) | 나중에 |
 | --- | --- | --- |
 | `Guard` | 키워드·정규식 차단 규칙 | 정책 가드 + LLM 분류기 (정규식은 1차 방어로 유지 권장) |
-| `ScopeChecker` | 범위 밖 키워드, 데이터 기간(2024.01~2024.12) 검사 | 시맨틱 레이어 메타 |
+| `ScopeChecker` | 범위 밖 키워드, 데이터 기간(2018.06~2020.06, `config.py`) 월 단위 검사 | 시맨틱 레이어 메타 |
 | `ClarifyDetector` | 모호한 표현 키워드 | LLM 의도 파서 (Query IR 생성) |
 | `QueryEngine` | 고정 mock 답변 | `nl2sql_core.engine` |
 
@@ -108,6 +108,7 @@ START → guard ─(BLOCK)──────────────────
 | `src/query_service/contracts.py` | 요청·응답 Pydantic 모델, 상태 코드 (API 계약의 기준) |
 | `src/query_service/ports.py` | 교체 지점 Protocol, `Components` |
 | `src/query_service/mocks.py` | 1주차 규칙 기반 mock 구현 |
+| `src/query_service/config.py` | 설정값 (데이터 기간 `DATA_START`·`DATA_END`, 환경변수로 덮어쓰기) |
 | `src/query_service/graph/` | State, 노드, 그래프 조립 |
 | `src/query_service/service.py` | 그래프 실행, State → 응답 변환, 감사 로그 |
 | `src/query_service/api.py` | FastAPI 앱 |
