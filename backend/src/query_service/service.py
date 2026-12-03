@@ -23,8 +23,8 @@ from query_service.contracts import (
 from query_service.graph import build_graph, new_turn_state
 from query_service.graph.state import LOG_FIELDS
 from query_service.logging_config import AUDIT_LOGGER
-from query_service.mocks import mock_components
 from query_service.ports import Components
+from query_service.wiring import default_components
 
 audit_log = logging.getLogger(AUDIT_LOGGER)
 
@@ -40,7 +40,7 @@ class QueryService:
     ) -> None:
         # enable_result_validation, max_retries를 안 주면 config.py 값을 쓴다.
         self.graph = build_graph(
-            components or mock_components(),
+            components or default_components(),  # 환경변수 QUERY_SERVICE_INTERPRETER
             checkpointer,
             enable_result_validation=enable_result_validation,
             max_retries=max_retries,

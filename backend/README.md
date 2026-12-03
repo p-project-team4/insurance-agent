@@ -104,6 +104,20 @@ START → guard ─(BLOCK)──────────────────
 | `QueryEngine` | 고정 mock 답변 (`run(ir, scope)`, 실행 전 검사는 읽기 전용 SELECT만 흉내) | `Nl2SqlEngineAdapter` (`nl2sql_core.engine.compile_ir` + 실행기) |
 | `ResultValidator` | 규칙 기반 결과 검증 (`RuleResultValidator`) | 결과·근거 검증 |
 
+### 시맨틱 레이어 연결 (`adapters/semantic.py`, `wiring.py`)
+
+`SemanticLayerInterpreter`가 `semantic_layer.resolve(SemanticRequest, interpreter)`를 부르고 `SemanticResult`를 바꾼다.
+RESOLVED는 `query_ir`를 들고 engine으로, CLARIFY/BLOCK/ABSTAIN은 그대로 응답한다
+(사유 코드는 `CLARIFY_SEMANTIC`/`BLOCK_SEMANTIC`/`ABSTAIN_SEMANTIC`, target이 없으면 `CLARIFY_NO_TARGET`).
+`data_reference_month`는 데이터 마지막 월(`config.DATA_END`, 2020-06)이다.
+
+| 환경변수 | 값 |
+| --- | --- |
+| `QUERY_SERVICE_INTERPRETER` | `mock`(기본, LLM 호출 없음) 또는 `claude` |
+| `QUERY_SERVICE_CLAUDE_MODEL` | `claude`일 때 모델 ID (없으면 `ANTHROPIC_MODEL`). 키는 `ANTHROPIC_API_KEY` |
+
+테스트는 가짜 interpreter를 넣으므로 API 키 없이 돈다 (`tests/test_semantic_adapter.py`).
+
 바꿀 때는 같은 메서드를 가진 객체를 `Components`에 넣어 `QueryService(components)`로 만든다. 노드·API 코드는 고치지 않는다.
 
 ## State 로그 필드
@@ -130,6 +144,8 @@ START → guard ─(BLOCK)──────────────────
 | `src/query_service/contracts.py` | 요청·응답 Pydantic 모델 (API 계약의 기준). 공용 상태 코드를 다시 내보냄 |
 | `src/query_service/ports.py` | 교체 지점 Protocol, `Components` |
 | `src/query_service/mocks.py` | 1주차 규칙 기반 mock 구현 |
+| `src/query_service/adapters/` | 실제 모듈 어댑터 (`semantic.py` 시맨틱 레이어, `nl2sql.py` 엔진 골격) |
+| `src/query_service/wiring.py` | 환경변수로 실제 모듈을 끼우는 `default_components()` |
 | `src/query_service/config.py` | 설정값 (데이터 기간, 결과 검증 켜기·끄기, 재해석 최대 횟수) |
 | `src/query_service/graph/` | State, 노드, 그래프 조립 |
 | `src/query_service/service.py` | 그래프 실행, State → 응답 변환, 감사 로그 |
