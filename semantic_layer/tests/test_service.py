@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -8,7 +10,7 @@ from pydantic import ValidationError
 from semantic_layer import QueryIR, SemanticResult, resolve
 from semantic_layer.demo import SAMPLE, mock_interpreter
 from semantic_layer.models import Period
-from semantic_layer.service import load_catalog
+from semantic_layer.service import BUNDLED_CATALOG, load_catalog
 
 
 def test_catalog_and_request_are_passed():
@@ -17,9 +19,13 @@ def test_catalog_and_request_are_passed():
     interpreter = Mock(side_effect=mock_interpreter)
     result = resolve(request, interpreter)
     prompt, payload = interpreter.call_args.args
+    expected_catalog = load_catalog().model_dump()
+    for entries in expected_catalog.values():
+        for entry in entries.values():
+            del entry["sources"]
     assert (
         yaml.safe_load(prompt.split("<CATALOG>")[1].split("</CATALOG>")[0])
-        == load_catalog()
+        == expected_catalog
     )
     assert json.loads(payload) == request.model_dump()
     assert result.query_ir.metrics == ["demo_count"]
@@ -76,10 +82,10 @@ def test_unknown_rule():
     assert resolve(SAMPLE, Mock(return_value=output)).status == "ABSTAIN"
 
 
-def test_previous_subject_checked_before_interpretation():
+def test_previous_subject_checked_before_catalog_loading(tmp_path):
     request = SAMPLE.model_copy(update={"previous_ir": QueryIR(subject="other")})
     interpreter = Mock()
-    assert resolve(request, interpreter).status == "BLOCK"
+    assert resolve(request, interpreter, catalog_dir=tmp_path).status == "BLOCK"
     interpreter.assert_not_called()
 
 
@@ -89,20 +95,75 @@ def test_reversed_period():
 
 
 def test_local_catalog_preserves_nested_definitions(tmp_path):
-    catalog = load_catalog()
-    catalog["metrics"]["local_metric"] = {
-        "label": "로컬 합성 지표",
-        "mapping_candidates": [{"table": "example", "column": "example_id"}],
+    catalog = load_catalog().model_dump()
+    catalog["metrics"]["local_metric"] = dict(
+        catalog["metrics"]["demo_count"],
+        id="local_metric",
+        name="로컬 합성 지표",
+        rule_refs=["local_constraint"],
+        calculation={
+            "kind": "aggregate",
+            "operation": "count_distinct",
+            "attribute": "event_id",
+            "conditions": [
+                {"attribute": "event_id", "operator": "ne", "value": "synthetic"}
+            ],
+        },
+    )
+    catalog["rules"]["local_constraint"] = {
+        "id": "local_constraint",
+        "name": "로컬 합성 규칙",
+        "description": "기간이 필요한 조회를 선언한다.",
+        "status": "active",
+        "sources": [],
+        "type": "constraint",
+        "stage": "validation",
+        "executor": "python",
+        "scope": {"entities": [], "metrics": ["local_metric"], "dimensions": []},
+        "params": {"check": "period_required"},
     }
     for name, entries in catalog.items():
         (tmp_path / f"{name}.yaml").write_text(
             yaml.safe_dump(entries), encoding="utf-8"
         )
-    assert load_catalog(tmp_path) == catalog
+    assert load_catalog(tmp_path).model_dump() == catalog
     expected = SemanticResult(
         status="RESOLVED",
         query_ir=QueryIR(subject=SAMPLE.target_id, metrics=["local_metric"]),
     )
-    assert (
-        resolve(SAMPLE, Mock(return_value=expected), catalog_dir=tmp_path) == expected
+    result = resolve(SAMPLE, Mock(return_value=expected), catalog_dir=tmp_path)
+    assert result == expected
+    assert result.applied_rules == []
+
+
+def test_invalid_catalog_prevents_interpreter_call(tmp_path):
+    for path in BUNDLED_CATALOG.glob("*.yaml"):
+        (tmp_path / path.name).write_bytes(path.read_bytes())
+    metrics_path = tmp_path / "metrics.yaml"
+    contents = metrics_path.read_text(encoding="utf-8")
+    metrics_path.write_text(
+        contents.replace("entity: demo_event", "entity: missing_entity"),
+        encoding="utf-8",
     )
+    interpreter = Mock()
+
+    with pytest.raises(
+        ValidationError, match=r"metrics\.demo_count\.entity.*missing_entity"
+    ):
+        resolve(SAMPLE, interpreter, catalog_dir=tmp_path)
+
+    interpreter.assert_not_called()
+
+
+def test_mock_demo_runs_as_a_module():
+    completed = subprocess.run(
+        [sys.executable, "-B", "-m", "semantic_layer.demo"],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    result = SemanticResult.model_validate_json(completed.stdout)
+    assert result.status == "RESOLVED"
+    assert result.query_ir.subject == SAMPLE.target_id
+    assert result.query_ir.metrics == ["demo_count"]
+    assert result.applied_rules == ["demo_scope"]

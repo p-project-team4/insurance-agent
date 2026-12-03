@@ -1,3 +1,12 @@
 demo_event:
-  label: 합성 사고
+  id: demo_event
+  name: 합성 사고
   description: 데모에서 한 건으로 세는 가상의 사건
+  grain:
+    description: 가상의 사건 한 건
+    identity: [event_id]
+  attributes:
+    event_id:
+      type: string
+  rule_refs: [demo_scope]
+  status: active

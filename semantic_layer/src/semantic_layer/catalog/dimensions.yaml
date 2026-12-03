@@ -1,2 +1,12 @@
 demo_month:
-  label: 합성 사고의 발생 월
+  id: demo_month
+  name: 합성 사고의 발생 월
+  description: 가상의 사건이 발생한 달
+  entity: demo_event
+  type: time
+  allowed_operators: [eq, between]
+  groupable: true
+  type_params:
+    precision: month
+    aggregation_grains: [month]
+  status: active

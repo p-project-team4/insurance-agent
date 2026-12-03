@@ -25,5 +25,6 @@ python -m semantic_layer.smoke --model "$ANTHROPIC_MODEL"
 
 ## 상세 문서
 
-- [Semantic Layer 연동 가이드](../docs/integration/semantic-layer.md)에서 호출 예시, 입출력 모델, 상태별 처리, 데이터 경계와 후속 연동 범위를 확인할 수 있다.
+- [Semantic Layer 연동 가이드](../docs/integration/semantic-layer.md)에서 호출 예시, 입출력 모델, 상태별 처리와 모듈 간 연동 범위를 확인할 수 있다.
+- [Typed Logical Catalog 설계](../docs/semantic-layer/logical-catalog.md)에 YAML 스키마와 예시, 참조 검증, 데이터 경계와 테스트 재현 방법을 기록했다.
 - [Claude 프롬프트 V0·V1 실험](../docs/experiments/semantic-layer-claude-v0-v1.md)에 실험 조건, 측정 결과, 재현 방법과 한계를 기록했다. `claude-haiku-4-5`로 실행한 합성 V1 smoke는 `RESOLVED`와 종료 코드 0을 반환했다.
