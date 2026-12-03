@@ -1,7 +1,7 @@
 """LangGraph State 정의와 로그 필드.
 
 State는 두 부분으로 나뉜다.
-- 대화 단위(세션 내내 유지): session_id, history
+- 대화 단위(세션 내내 유지): session_id, history, previous_ir
 - 턴 단위(질문마다 새로 시작): 나머지 전부. new_turn_state()로 매번 초기화한다.
 
 체크포인터가 session_id(thread_id)별로 State를 저장하므로, 턴 단위 필드를 초기화하지 않으면
@@ -15,7 +15,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any, TypedDict
 
-PIPELINE_VERSION = "mock-0.2"
+PIPELINE_VERSION = "mock-0.3"
 
 # 감사 로그(JSON 한 줄)에 남기는 필드.
 # 응답 본문(answer, table)은 크기와 개인정보 문제로 남기지 않는다.
@@ -57,6 +57,9 @@ class GraphState(TypedDict, total=False):
     # ---- 대화 단위
     session_id: str
     history: Annotated[list[Turn], operator.add]  # 노드가 [turn]을 돌려주면 뒤에 붙는다
+    # 마지막으로 답한(ANSWER) 턴의 Query IR. 다음 턴 interpret에 previous_ir로 넘긴다.
+    # new_turn_state()가 건드리지 않으므로 체크포인터에 세션별로 남는다.
+    previous_ir: dict[str, Any] | None
 
     # ---- 턴 입력
     request_id: str
@@ -71,6 +74,9 @@ class GraphState(TypedDict, total=False):
     reason_code: str | None
     message: str | None
     clarify_options: list[str]
+
+    # ---- 해석 결과 (interpret 노드가 채움, query_ir는 아래 조회 결과와 같이 씀)
+    interpret_rules: list[str]  # 해석 단계에서 적용한 규칙 (engine 규칙 앞에 붙인다)
 
     # ---- 조회 결과 (engine 노드가 채움)
     answer: str
@@ -101,7 +107,7 @@ class GraphState(TypedDict, total=False):
 def new_turn_state(session_id: str, question: str, target: str | None, turn: int) -> dict[str, Any]:
     """턴 단위 필드를 모두 기본값으로 채운 그래프 입력.
 
-    history는 넣지 않는다 (체크포인트에 쌓인 값을 그대로 이어 쓴다).
+    history, previous_ir는 넣지 않는다 (체크포인트에 쌓인 값을 그대로 이어 쓴다).
     """
     return {
         "session_id": session_id,
@@ -115,6 +121,7 @@ def new_turn_state(session_id: str, question: str, target: str | None, turn: int
         "reason_code": None,
         "message": None,
         "clarify_options": [],
+        "interpret_rules": [],
         "answer": "",
         "columns": [],
         "rows": [],

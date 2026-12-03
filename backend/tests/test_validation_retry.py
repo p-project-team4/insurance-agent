@@ -6,7 +6,7 @@ import pytest
 
 from query_service import config
 from query_service.contracts import EmptyReason, QueryRequest
-from query_service.mocks import RuleResultValidator, mock_components
+from query_service.mocks import MockInterpreter, RuleResultValidator, mock_components
 from query_service.ports import EngineResult, EngineStatus
 from query_service.service import QueryService
 
@@ -16,21 +16,39 @@ GOOD = EngineResult(answer="지급 3회", columns=["월", "금액"], rows=[["201
 BAD = EngineResult(answer="0건", columns=["월", "금액"], rows=[], sql="SELECT")
 
 
+class RecordingInterpreter(MockInterpreter):
+    """mock 해석을 그대로 쓰면서, 시도마다 받은 feedback(이전 실패 사유)을 기록한다."""
+
+    def __init__(self) -> None:
+        self.feedbacks: list[list[str]] = []
+
+    def interpret(self, question, target, history, previous_ir, feedback):
+        self.feedbacks.append(list(feedback))
+        return super().interpret(question, target, history, previous_ir, feedback)
+
+
 class ScriptedEngine:
-    """정해 둔 결과를 차례로 돌려주고, 받은 feedback을 기록한다."""
+    """정해 둔 결과를 차례로 돌려준다. 재해석은 interpret 노드에서 하므로 feedback은
+    같이 붙인 RecordingInterpreter(self.interpreter)가 기록한다."""
 
     def __init__(self, *results: EngineResult) -> None:
         self.results = list(results)
-        self.feedbacks: list[list[str]] = []
+        self.interpreter = RecordingInterpreter()
+        self.calls = 0
 
-    def run(self, question, target, history, feedback):
-        self.feedbacks.append(list(feedback))
-        return self.results[min(len(self.feedbacks) - 1, len(self.results) - 1)]
+    @property
+    def feedbacks(self) -> list[list[str]]:
+        return self.interpreter.feedbacks
+
+    def run(self, ir, scope):
+        self.calls += 1
+        return self.results[min(self.calls - 1, len(self.results) - 1)]
 
 
-def make_service(engine, **kwargs) -> QueryService:
+def make_service(engine: ScriptedEngine, **kwargs) -> QueryService:
     components = mock_components()
     components.engine = engine
+    components.interpreter = engine.interpreter
     return QueryService(components, **kwargs)
 
 
@@ -55,8 +73,8 @@ def test_validation_fail_then_retry_succeeds() -> None:
     assert engine.feedbacks == [[], ["RESULT_EMPTY_REASON_MISSING"]]
     assert state["node_trace"] == [
         "guard", "scope", "clarify",
-        "engine", "validate_result", "retry",
-        "engine", "validate_result", "respond",
+        "interpret", "engine", "validate_result", "retry",
+        "interpret", "engine", "validate_result", "respond",
     ]  # fmt: skip
 
 
@@ -72,6 +90,7 @@ def test_three_validation_failures_end_in_abstain() -> None:
     assert state["retry_count"] == 2
     assert state["retry_reasons"] == ["RESULT_EMPTY_REASON_MISSING"] * 3
     assert state["node_trace"].count("engine") == 3
+    assert state["node_trace"].count("interpret") == 3  # retry는 interpret로 돌아간다
     assert state["node_trace"][-2:] == ["retry", "respond"]
 
 
@@ -94,7 +113,7 @@ def test_precheck_retry_then_success() -> None:
     assert state["retry_reasons"] == ["PRECHECK_DANGEROUS_SQL"]
 
 
-@pytest.mark.parametrize("status", ["BLOCK", "ABSTAIN"])
+@pytest.mark.parametrize("status", ["BLOCK", "ABSTAIN", "CLARIFY"])
 def test_engine_block_or_abstain_is_followed_as_is(status: str) -> None:
     result = EngineResult(
         status=EngineStatus(status), reason_code=f"{status}_TEST", message="엔진 판단"
@@ -103,7 +122,7 @@ def test_engine_block_or_abstain_is_followed_as_is(status: str) -> None:
     resp, state = ask(make_service(engine))
     assert resp.status == status
     assert resp.reason_code == f"{status}_TEST"
-    assert len(engine.feedbacks) == 1  # 재시도하지 않는다
+    assert engine.calls == 1  # 재시도하지 않는다
     assert state["node_trace"][-2:] == ["engine", "respond"]
 
 

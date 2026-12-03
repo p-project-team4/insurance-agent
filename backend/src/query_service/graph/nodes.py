@@ -3,14 +3,16 @@
 흐름:  guard ─BLOCK→ respond
          └→ scope ─ABSTAIN→ respond
               └→ clarify ─CLARIFY→ respond
-                   └→ engine ─BLOCK/ABSTAIN→ respond
-                        │  └─RETRY(실행 전 검사 실패)→ retry
-                        └→ validate_result ─통과→ respond (ANSWER)
-                                 └─실패→ retry
-         retry ─한도 안→ engine (재해석, 실패 사유를 feedback으로 전달)
+                   └→ interpret ─CLARIFY/BLOCK/ABSTAIN→ respond
+                        └─RESOLVED→ engine ─CLARIFY/BLOCK/ABSTAIN→ respond
+                                      │  └─RETRY(실행 전 검사 실패)→ retry
+                                      └─EXECUTED→ validate_result ─통과→ respond (ANSWER)
+                                                       └─실패→ retry
+         retry ─한도 안→ interpret (재해석, 실패 사유를 feedback으로 전달)
            └─한도 초과→ respond (ABSTAIN)
 
-실행 전 검사는 엔진 책임이고, 결과 검증은 validate_result 노드가 한다.
+해석은 interpret 노드(QueryInterpreter), 실행 전 검사는 엔진 책임,
+결과 검증은 validate_result 노드가 한다. 상태 변환표는 insurance_common/contracts.py 참고.
 노드는 ports.py의 Protocol만 부르므로, 모듈을 바꿔도 이 파일은 고치지 않는다.
 """
 
@@ -22,7 +24,14 @@ from typing import Any
 
 from query_service.contracts import ReasonCode, Status
 from query_service.graph.state import GraphState, Turn
-from query_service.ports import Components, Decision, EngineResult, EngineStatus
+from query_service.ports import (
+    Components,
+    Decision,
+    EngineResult,
+    EngineStatus,
+    Interpretation,
+    QueryIR,
+)
 
 NodeFn = Callable[[GraphState], dict[str, Any]]
 
@@ -73,6 +82,29 @@ def _decision_update(status: Status, decision: Decision) -> dict[str, Any]:
     return update
 
 
+def _interpretation_update(i: Interpretation) -> dict[str, Any]:
+    if i.resolved:
+        assert i.query_ir is not None
+        return {
+            "query_ir": i.query_ir.model_dump(mode="json"),
+            "interpret_rules": list(i.applied_rules),
+            "applied_rules": list(i.applied_rules),
+        }
+    return {
+        "status": Status(i.status).value,
+        "reason_code": i.reason_code,
+        "message": i.message,
+        "applied_rules": list(i.applied_rules),
+        "clarify_options": list(i.clarify_options),
+        # 재해석 중 멈춘 경우 이전 시도의 답·표가 남지 않게 비운다
+        "query_ir": None,
+        "answer": "",
+        "columns": [],
+        "rows": [],
+        "sql": None,
+    }
+
+
 def _result_update(r: EngineResult) -> dict[str, Any]:
     return {
         "answer": r.answer,
@@ -105,15 +137,35 @@ def make_nodes(
         d = c.clarify.check(state["question"], state.get("target"), state.get("history", []))
         return _decision_update(Status.CLARIFY, d)
 
-    def engine(state: GraphState) -> dict[str, Any]:
-        """해석·SQL 생성·실행 전 검사·실행 (엔진 책임). 상태는 정하지 않고 결과만 담는다."""
-        r = c.engine.run(
+    def interpret(state: GraphState) -> dict[str, Any]:
+        """질문 → Query IR. 재해석(retry 뒤)이면 이전 실패 사유를 feedback으로 넘긴다."""
+        prev = state.get("previous_ir")
+        i = c.interpreter.interpret(
             state["question"],
             state.get("target"),
             state.get("history", []),
+            QueryIR.model_validate(prev) if prev else None,
             list(state.get("retry_reasons", [])),
         )
+        return _interpretation_update(i)
+
+    def engine(state: GraphState) -> dict[str, Any]:
+        """Query IR → SQL·실행 전 검사·실행 (엔진 책임). 상태는 EXECUTED가 아닐 때만 정한다."""
+        ir = QueryIR.model_validate(state["query_ir"])
+        scope = c.target_scope.resolve(state.get("target"))
+        if scope is None:
+            return {
+                "status": Status.BLOCK.value,
+                "reason_code": ReasonCode.BLOCK_SCOPE_VIOLATION.value,
+                "message": "요청 대상자가 허용된 조회 범위 밖입니다.",
+                "answer": "",
+                "columns": [],
+                "rows": [],
+            }
+        r = c.engine.run(ir, scope)
         update = _result_update(r)
+        update["query_ir"] = r.query_ir or state["query_ir"]
+        update["applied_rules"] = [*state.get("interpret_rules", []), *r.applied_rules]
         update["failure"] = None
         if r.status is EngineStatus.RETRY:
             update["failure"] = {
@@ -162,12 +214,9 @@ def make_nodes(
 
     def retry(state: GraphState) -> dict[str, Any]:
         """실패 사유를 쌓고 재해석 횟수를 센다. 한도를 넘으면 ABSTAIN으로 끝낸다."""
-        # TODO(재해석): 지금은 질의 해석 노드가 없어 retry가 engine으로 돌아간다.
-        #   시맨틱 레이어 어댑터(semantic_layer.resolve → Decision/QueryIR 변환)를 붙이면
-        #   retry가 해석 노드로 돌아가 feedback(이전 실패 사유)을 previous_ir와 함께
-        #   넘기도록 바꿀 것.
-        #   상한은 config.MAX_REINTERPRET_RETRIES=2(처음 포함 3회),
-        #   근거: Self-Refine·LitE-SQL 등에서 개선은 첫 1~2회에 집중.
+        # 한도 안이면 interpret로 돌아가 retry_reasons(이전 실패 사유)를 feedback으로 넘긴다.
+        # 상한은 config.MAX_REINTERPRET_RETRIES=2(처음 포함 3회),
+        # 근거: Self-Refine·LitE-SQL 등에서 개선은 첫 1~2회에 집중.
         failure = state["failure"] or {}
         reasons = [*state.get("retry_reasons", []), failure.get("code", "UNKNOWN")]
         count = state.get("retry_count", 0)
@@ -193,7 +242,11 @@ def make_nodes(
             "reason_code": state.get("reason_code"),
             "query_ir": state.get("query_ir"),
         }
-        return {"history": [turn]}
+        update: dict[str, Any] = {"history": [turn]}
+        # 답한 턴의 IR만 다음 턴 맥락(previous_ir)으로 남긴다. 그 밖의 턴은 이전 값을 유지한다.
+        if state["status"] == Status.ANSWER.value and state.get("query_ir"):
+            update["previous_ir"] = state["query_ir"]
+        return update
 
     return {
         name: _timed(name, fn)
@@ -201,6 +254,7 @@ def make_nodes(
             "guard": guard,
             "scope": scope,
             "clarify": clarify,
+            "interpret": interpret,
             "engine": engine,
             "validate_result": validate_result,
             "retry": retry,

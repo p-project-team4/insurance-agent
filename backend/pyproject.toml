@@ -14,6 +14,7 @@ dependencies = [
     "pydantic>=2",
     "langgraph>=0.6",
     "insurance_common",  # 저장소의 ../common (pip install -e ../common 먼저)
+    "insurance-semantic-layer",  # 저장소의 ../semantic_layer (Query IR 모델, resolve)
 ]
 
 [project.optional-dependencies]

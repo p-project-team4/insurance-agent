@@ -15,12 +15,15 @@ from dataclasses import dataclass
 from datetime import date
 
 from query_service import config
-from query_service.contracts import EmptyReason
+from query_service.contracts import EmptyReason, InternalStatus
 from query_service.ports import (
     Components,
     Decision,
     EngineResult,
     EngineStatus,
+    Interpretation,
+    QueryIR,
+    Scope,
     ValidationOutcome,
 )
 
@@ -239,20 +242,62 @@ class RuleClarifyDetector:
         return Decision.passed()
 
 
-# ---------------------------------------------------------------- ANSWER
+# ---------------------------------------------------------------- 해석 (Query IR)
+# mock이 만드는 IR의 지표 ID. 지표·차원 ID는 시맨틱 레이어 카탈로그
+# (semantic_layer/src/semantic_layer/catalog/metrics.yaml)를 기준으로 한다.
+MOCK_METRIC = "demo_count"
+DEFAULT_TARGET = "A"
+
+
+class MockInterpreter:
+    """시맨틱 레이어 자리. 질문과 상관없이 대상자만 채운 고정 Query IR을 돌려준다 (항상 RESOLVED).
+
+    실제 해석은 semantic_adapter.SemanticLayerInterpreter(semantic_layer.resolve)로 바꾼다.
+    """
+
+    def interpret(
+        self,
+        question: str,
+        target: str | None,
+        history: list[dict],
+        previous_ir: QueryIR | None,
+        feedback: list[str],
+    ) -> Interpretation:
+        ir = QueryIR(subject=target or DEFAULT_TARGET, metrics=[MOCK_METRIC])
+        return Interpretation(
+            status=InternalStatus.RESOLVED,
+            query_ir=ir,
+            applied_rules=["mock 해석: 고정 Query IR"],
+        )
+
+
+# mock에서 숫자가 아닌 가명 ID(A, 홍길동 등)를 대신할 가명 차주번호
+MOCK_JOIN_SN = 1
+
+
+class MockTargetScope:
+    """요청 대상자 → 허용 범위. 숫자 ID는 그대로, 그 밖의 가명 ID는 MOCK_JOIN_SN으로 둔다.
+
+    TODO(권한): 화면의 가명 ID와 DB 가명 차주번호(join_sn)를 잇는 규칙이 정해지면 바꾼다.
+    """
+
+    def resolve(self, target: str | None) -> Scope | None:
+        t = target or DEFAULT_TARGET
+        sn = int(t) if t.isascii() and t.isdigit() else MOCK_JOIN_SN
+        return Scope(allowed_join_sns=frozenset({sn}))
+
+
+# ---------------------------------------------------------------- 조회 (엔진)
 READ_ONLY_SQL = re.compile(r"^\s*(select|with)\b", re.IGNORECASE)
 
 
 class MockQueryEngine:
-    """nl2sql_core 엔진 자리. 질문과 상관없이 형식만 맞는 가짜 결과를 돌려준다.
+    """nl2sql_core 엔진 자리. IR과 상관없이 형식만 맞는 가짜 결과를 돌려준다 (EXECUTED).
 
     실행 전 검사는 엔진 책임이라, 여기서는 '읽기 전용 SELECT인지'만 최소한으로 흉내 낸다.
     """
 
-    def run(
-        self, question: str, target: str | None, history: list[dict], feedback: list[str]
-    ) -> EngineResult:
-        t = target or "A"
+    def run(self, ir: QueryIR, scope: Scope) -> EngineResult:
         sql = "SELECT 1; -- mock"
         if not READ_ONLY_SQL.match(sql):
             return EngineResult(
@@ -262,16 +307,17 @@ class MockQueryEngine:
                 sql=sql,
             )
         return EngineResult(
+            status=EngineStatus.EXECUTED,
             answer=(
-                f"[mock] '{question}'에 대한 조회 결과 자리입니다. "
+                f"[mock] 대상자 {ir.subject}의 {', '.join(ir.metrics)} 조회 결과 자리입니다. "
                 "NL2SQL 엔진 연결 후 실제 값이 나옵니다."
             ),
             columns=["항목", "값"],
-            rows=[["요청 대상자", t], ["이전 질문 수", len(history)]],
+            rows=[["요청 대상자", ir.subject], ["지표", ", ".join(ir.metrics)]],
             sql=sql,
-            query_ir={"intent": "mock", "target": t},
+            query_ir=ir.model_dump(mode="json"),
             applied_rules=["mock 엔진: 실제 DB 조회 없음"],
-            scope={"요청 대상자": t},
+            scope={"요청 대상자": ir.subject},
             validation=[{"check": "읽기 전용", "result": "통과"}],
         )
 
@@ -363,6 +409,8 @@ def mock_components(**scope_kwargs) -> Components:
         guard=RuleGuard(),
         scope=RuleScopeChecker(**scope_kwargs),
         clarify=RuleClarifyDetector(),
+        interpreter=MockInterpreter(),
+        target_scope=MockTargetScope(),
         engine=MockQueryEngine(),
         validator=RuleResultValidator(),
     )
