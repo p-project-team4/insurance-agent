@@ -80,7 +80,7 @@ def _result_update(r: EngineResult) -> dict[str, Any]:
         "rows": r.rows,
         "sql": r.sql,
         "query_ir": r.query_ir,
-        "row_count": len(r.rows),
+        "row_count": r.effective_row_count,
         "empty_reason": r.empty_reason.value if r.empty_reason else None,
         "applied_rules": r.applied_rules,
         "scope": r.scope,
@@ -121,7 +121,7 @@ def make_nodes(
                 "code": r.reason_code or "PRECHECK_FAILED",
                 "message": r.message or "",
             }
-        elif r.status in (EngineStatus.BLOCK, EngineStatus.ABSTAIN):
+        elif r.status is not EngineStatus.EXECUTED:  # BLOCK / ABSTAIN / CLARIFY
             # 엔진이 실행 전 검사에서 멈춘 결과는 그대로 따른다. 표·답변은 내보내지 않는다.
             update.update(
                 status=r.status.value,

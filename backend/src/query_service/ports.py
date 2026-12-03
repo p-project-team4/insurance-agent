@@ -13,17 +13,31 @@
 
 역할 나눔 (팀 결정)
 - 실행 전 검사(허용 대상·금지 컬럼·위험 SQL)는 엔진 책임이다. backend는 따로 검사하지 않고
-  EngineResult.status(BLOCK/ABSTAIN/RETRY)를 그대로 따른다.
+  EngineResult.status(BLOCK/ABSTAIN/CLARIFY/RETRY)를 그대로 따른다.
+- 엔진 성공은 EngineStatus.EXECUTED다. ANSWER는 결과 검증을 통과한 뒤 backend가 붙인다.
 - 결과 검증은 backend의 별도 노드(validate_result)가 ResultValidator로 한다.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import StrEnum
-from typing import Any, Protocol
+from typing import Protocol
 
-from query_service.contracts import EmptyReason
+# EngineResult·EngineStatus는 공용 계약(insurance_common)에 있다. 여기서 다시 내보낸다.
+from insurance_common.contracts import EmptyReason, EngineResult, EngineStatus
+
+__all__ = [
+    "ClarifyDetector",
+    "Components",
+    "Decision",
+    "EngineResult",
+    "EngineStatus",
+    "Guard",
+    "QueryEngine",
+    "ResultValidator",
+    "ScopeChecker",
+    "ValidationOutcome",
+]
 
 
 @dataclass(frozen=True)
@@ -40,39 +54,6 @@ class Decision:
     @classmethod
     def passed(cls) -> Decision:
         return cls(hit=False)
-
-
-class EngineStatus(StrEnum):
-    """엔진이 실행 전 검사 등에서 멈췄을 때의 상태. 정상 실행이면 EngineResult.status=None."""
-
-    BLOCK = "BLOCK"  # 허용되지 않는 조회 (예: 허용 대상 밖). 그대로 BLOCK 응답
-    ABSTAIN = "ABSTAIN"  # 답을 확정할 수 없음. 그대로 ABSTAIN 응답
-    RETRY = "RETRY"  # 생성한 SQL이 실행 전 검사를 통과 못함 등. 재해석 후 다시 시도
-
-
-@dataclass
-class EngineResult:
-    """QueryEngine 반환 형식. nl2sql_core 실행기 반환 형식이 정해지면 여기에 맞춘다.
-
-    status가 None이면 실행까지 끝난 결과이고, 다음 노드(validate_result)가 검증한다.
-    """
-
-    answer: str = ""
-    columns: list[str] = field(default_factory=list)
-    rows: list[list[Any]] = field(default_factory=list)
-    sql: str | None = None
-    query_ir: dict[str, Any] | None = None
-    applied_rules: list[str] = field(default_factory=list)
-    scope: dict[str, str] = field(default_factory=dict)
-    validation: list[dict[str, str]] = field(default_factory=list)
-    empty_reason: EmptyReason | None = None
-    # 실행 전 검사 등으로 멈춘 경우 (None이면 정상 실행)
-    status: EngineStatus | None = None
-    reason_code: str | None = None
-    message: str | None = None
-    # 결과 검증용: total_column 값을 모두 더하면 total과 같아야 한다 (없으면 검사 생략)
-    total: float | None = None
-    total_column: str | None = None
 
 
 @dataclass(frozen=True)
@@ -101,7 +82,7 @@ class QueryEngine(Protocol):
     """질문을 해석해 SQL을 만들고, 실행 전 검사를 거쳐 실행한다.
 
     실행 전 검사(허용 대상·금지 컬럼·위험 SQL)는 엔진 책임이다. 걸리면 실행하지 말고
-    EngineResult.status 에 BLOCK/ABSTAIN/RETRY 를 담아 돌려준다.
+    EngineResult.status 에 BLOCK/ABSTAIN/CLARIFY/RETRY 를 담아 돌려준다. 성공이면 EXECUTED.
     feedback 은 재해석 때 이전 시도의 실패 사유 목록이다 (처음 시도면 빈 목록).
     """
 

@@ -13,6 +13,7 @@ dependencies = [
     "uvicorn[standard]>=0.30",
     "pydantic>=2",
     "langgraph>=0.6",
+    "insurance_common",  # 저장소의 ../common (pip install -e ../common 먼저)
 ]
 
 [project.optional-dependencies]

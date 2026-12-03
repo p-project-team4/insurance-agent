@@ -10,6 +10,7 @@ NL2SQL 엔진(`agent/` 의 `nl2sql_core`)과 LLM은 교체 지점에 나중에 �
 cd backend
 python -m venv .venv
 source .venv/bin/activate          # Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -e ../common            # 공용 계약 패키지 (insurance_common) 먼저
 pip install -e ".[dev]"
 pytest                              # 평가셋 39문항 4상태 분기 + API 계약 테스트
 uvicorn query_service.api:app --reload --port 8000
@@ -78,7 +79,7 @@ START → guard ─(BLOCK)──────────────────
 
 판단 순서는 **차단 → 범위 → 모호성 → 조회 → 결과 검증**이다. 차단이 먼저라서 "범위 밖 정보가 섞인 질문은 차단 우선"(S3-06) 규칙이 자연스럽게 지켜진다.
 
-- **실행 전 검사**(허용 대상·금지 컬럼·위험 SQL)는 엔진 책임이다. backend는 따로 검사하지 않고 `EngineResult.status`(BLOCK/ABSTAIN/RETRY)를 그대로 따른다.
+- **실행 전 검사**(허용 대상·금지 컬럼·위험 SQL)는 엔진 책임이다. backend는 따로 검사하지 않고 `EngineResult.status`(BLOCK/ABSTAIN/CLARIFY/RETRY)를 그대로 따른다. 엔진 성공은 `EXECUTED`이고, `ANSWER`는 결과 검증을 통과한 뒤에만 붙는다.
 - **결과 검증**은 `validate_result` 노드가 `ResultValidator`로 한다 (표 형식, 0건 원인 표시, 허용 컬럼, 세부 합계 = 전체 합계).
 - **재해석**은 최대 2회(`config.MAX_REINTERPRET_RETRIES`, 처음 포함 최대 3번 실행). 넘으면 ABSTAIN.
 - 결과 검증은 `QUERY_SERVICE_ENABLE_RESULT_VALIDATION=false`(또는 `QueryService(enable_result_validation=False)`)로 끌 수 있다. 꺼도 노드는 지나가며 `validation`에 "꺼짐"을 남긴다 (ablation 비교용).
@@ -118,7 +119,8 @@ START → guard ─(BLOCK)──────────────────
 
 | 경로 | 역할 |
 | --- | --- |
-| `src/query_service/contracts.py` | 요청·응답 Pydantic 모델, 상태 코드 (API 계약의 기준) |
+| `../common/src/insurance_common/contracts.py` | 공용 상태·사유 코드, `EngineResult`, 상태 변환표 (모듈 공동 계약) |
+| `src/query_service/contracts.py` | 요청·응답 Pydantic 모델 (API 계약의 기준). 공용 상태 코드를 다시 내보냄 |
 | `src/query_service/ports.py` | 교체 지점 Protocol, `Components` |
 | `src/query_service/mocks.py` | 1주차 규칙 기반 mock 구현 |
 | `src/query_service/config.py` | 설정값 (데이터 기간, 결과 검증 켜기·끄기, 재해석 최대 횟수) |
