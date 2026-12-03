@@ -8,7 +8,7 @@ NL2SQL 엔진(`agent/` 의 `nl2sql_core`)과 LLM은 교체 지점에 나중에 �
 
 ```bash
 cd backend
-python -m venv .venv
+python -m venv .venv                # Python 3.12 이상 (insurance_common·semantic_layer와 같음)
 source .venv/bin/activate          # Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install -e ../common            # 공용 계약 패키지 (insurance_common) 먼저
 pip install -e ".[dev]"
