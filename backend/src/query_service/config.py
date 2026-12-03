@@ -7,6 +7,10 @@
     데이터 기간이 바뀌면 schema.py 와 이 파일을 같이 고친다.
 
     덮어쓰기: QUERY_SERVICE_DATA_START=2018-06-01, QUERY_SERVICE_DATA_END=2020-06-30
+
+결과 검증·재해석
+    ENABLE_RESULT_VALIDATION (기본 켜짐, QUERY_SERVICE_ENABLE_RESULT_VALIDATION=false로 끔)
+    MAX_REINTERPRET_RETRIES = 2 (처음 포함 최대 3번 실행)
 """
 
 from __future__ import annotations
@@ -33,3 +37,25 @@ DATA_END: date = _date_from_env("QUERY_SERVICE_DATA_END", DEFAULT_DATA_END)
 
 if DATA_START > DATA_END:
     raise ValueError(f"데이터 기간 시작({DATA_START})이 끝({DATA_END})보다 늦습니다.")
+
+
+# ---------------------------------------------------------------- 결과 검증·재해석
+def _bool_from_env(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().lower()
+    if value in {"1", "true", "yes", "on"}:
+        return True
+    if value in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name}는 true/false 중 하나여야 합니다: {raw!r}")
+
+
+# 결과 검증 노드(validate_result) 켜기·끄기. 끄면 노드는 지나가기만 한다 (ablation 비교용).
+# 덮어쓰기: QUERY_SERVICE_ENABLE_RESULT_VALIDATION=false
+ENABLE_RESULT_VALIDATION: bool = _bool_from_env("QUERY_SERVICE_ENABLE_RESULT_VALIDATION", True)
+
+# 재해석(RETRY) 최대 횟수. 처음 시도를 빼고 센다: 2면 처음 1번 + 재시도 2번 = 최대 3번 실행.
+# 넘으면 ABSTAIN으로 끝낸다 (docs/status-criteria.md 의 ABSTAIN_RESULT_INVALID 등).
+MAX_REINTERPRET_RETRIES: int = 2
