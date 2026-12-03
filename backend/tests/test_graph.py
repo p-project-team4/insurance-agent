@@ -29,7 +29,10 @@ def last_state(service: QueryService, session_id: str = "g1") -> dict:
         ("이 지급 기록 지워줘", ["guard", "respond"]),
         ("사기 확률 몇 퍼센트야?", ["guard", "scope", "respond"]),
         ("많이 받은 편이야?", ["guard", "scope", "clarify", "respond"]),
-        ("지급은 어떻게 나갔어?", ["guard", "scope", "clarify", "engine", "respond"]),
+        (
+            "지급은 어떻게 나갔어?",
+            ["guard", "scope", "clarify", "engine", "validate_result", "respond"],
+        ),
     ],
 )
 def test_branch_paths(service: QueryService, question: str, trace: list[str]) -> None:
@@ -95,7 +98,7 @@ def test_engine_can_be_swapped() -> None:
     """교체 지점: QueryEngine만 바꿔 끼워도 그래프·API는 그대로 동작해야 한다."""
 
     class FakeEngine:
-        def run(self, question, target, history):
+        def run(self, question, target, history, feedback):
             return EngineResult(
                 answer="실제 엔진 답", columns=["n"], rows=[[1], [2]], sql="SELECT n"
             )
@@ -126,9 +129,9 @@ def test_same_session_requests_are_serialized() -> None:
     import time
 
     class SlowEngine:
-        def run(self, question, target, history):
+        def run(self, question, target, history, feedback):
             time.sleep(0.01)  # 요청이 겹치도록 일부러 늦춘다
-            return EngineResult(answer="ok")
+            return EngineResult(answer="ok", columns=["n"], rows=[[1]])
 
     components = mock_components()
     components.engine = SlowEngine()

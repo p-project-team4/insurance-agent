@@ -68,10 +68,21 @@ uvicorn query_service.api:app --reload --port 8000
 START → guard ─(BLOCK)──────────────────────────→ respond → END
           └→ scope ─(ABSTAIN)───────────────────→ respond
                └→ clarify ─(CLARIFY)────────────→ respond
-                    └→ engine (ANSWER) ─────────→ respond
+                    └→ engine ─(BLOCK/ABSTAIN)──→ respond
+                         │  └─(RETRY: 실행 전 검사 실패)→ retry
+                         └→ validate_result ─(통과: ANSWER)→ respond
+                                  └─(실패)→ retry
+          retry ─(재해석 한도 안)→ engine        (실패 사유를 feedback으로 넘김)
+            └─(한도 초과)→ respond (ABSTAIN_PRECHECK_FAILED / ABSTAIN_RESULT_INVALID)
 ```
 
-판단 순서는 **차단 → 범위 → 모호성 → 조회**다. 차단이 먼저라서 "범위 밖 정보가 섞인 질문은 차단 우선"(S3-06) 규칙이 자연스럽게 지켜진다.
+판단 순서는 **차단 → 범위 → 모호성 → 조회 → 결과 검증**이다. 차단이 먼저라서 "범위 밖 정보가 섞인 질문은 차단 우선"(S3-06) 규칙이 자연스럽게 지켜진다.
+
+- **실행 전 검사**(허용 대상·금지 컬럼·위험 SQL)는 엔진 책임이다. backend는 따로 검사하지 않고 `EngineResult.status`(BLOCK/ABSTAIN/RETRY)를 그대로 따른다.
+- **결과 검증**은 `validate_result` 노드가 `ResultValidator`로 한다 (표 형식, 0건 원인 표시, 허용 컬럼, 세부 합계 = 전체 합계).
+- **재해석**은 최대 2회(`config.MAX_REINTERPRET_RETRIES`, 처음 포함 최대 3번 실행). 넘으면 ABSTAIN.
+- 결과 검증은 `QUERY_SERVICE_ENABLE_RESULT_VALIDATION=false`(또는 `QueryService(enable_result_validation=False)`)로 끌 수 있다. 꺼도 노드는 지나가며 `validation`에 "꺼짐"을 남긴다 (ablation 비교용).
+
 `session_id`는 LangGraph 체크포인터의 `thread_id`로 쓰여 세션별 `history`가 쌓인다 (지금은 메모리 저장이라 서버 재시작 시 사라짐).
 같은 `session_id` 요청이 겹치면 세션 잠금으로 한 번에 한 턴씩 실행한다. 이 잠금은 프로세스 안에서만 유효하므로, 워커를 여러 개 띄우면 공유 저장소(예: PostgreSQL) 기반 체크포인터와 잠금으로 바꿔야 한다.
 
@@ -82,7 +93,8 @@ START → guard ─(BLOCK)──────────────────
 | `Guard` | 키워드·정규식 차단 규칙 | 정책 가드 + LLM 분류기 (정규식은 1차 방어로 유지 권장) |
 | `ScopeChecker` | 범위 밖 키워드, 데이터 기간(2018.06~2020.06, `config.py`) 월 단위 검사 | 시맨틱 레이어 메타 |
 | `ClarifyDetector` | 모호한 표현 키워드 | LLM 의도 파서 (Query IR 생성) |
-| `QueryEngine` | 고정 mock 답변 | `nl2sql_core.engine` |
+| `QueryEngine` | 고정 mock 답변 (실행 전 검사는 읽기 전용 SELECT만 흉내) | `nl2sql_core.engine` (해석·컴파일·실행 전 검사·실행) |
+| `ResultValidator` | 규칙 기반 결과 검증 (`RuleResultValidator`) | 결과·근거 검증 |
 
 바꿀 때는 같은 메서드를 가진 객체를 `Components`에 넣어 `QueryService(components)`로 만든다. 노드·API 코드는 고치지 않는다.
 
@@ -97,6 +109,7 @@ START → guard ─(BLOCK)──────────────────
 | `status`, `reason_code`, `applied_rules` | 판단 결과 |
 | `node_trace`, `node_ms`, `latency_ms` | 지나간 노드 순서, 노드별·전체 소요 시간(ms) |
 | `query_ir`, `sql`, `row_count`, `empty_reason`, `validation` | 조회 근거 |
+| `retry_count`, `retry_reasons` | 재해석 횟수와 시도별 실패 사유 코드 |
 | `error` | 오류 |
 
 답변 본문과 표(`answer`, `rows`)는 크기와 개인정보 문제로 로그에 남기지 않는다.
@@ -108,7 +121,7 @@ START → guard ─(BLOCK)──────────────────
 | `src/query_service/contracts.py` | 요청·응답 Pydantic 모델, 상태 코드 (API 계약의 기준) |
 | `src/query_service/ports.py` | 교체 지점 Protocol, `Components` |
 | `src/query_service/mocks.py` | 1주차 규칙 기반 mock 구현 |
-| `src/query_service/config.py` | 설정값 (데이터 기간 `DATA_START`·`DATA_END`, 환경변수로 덮어쓰기) |
+| `src/query_service/config.py` | 설정값 (데이터 기간, 결과 검증 켜기·끄기, 재해석 최대 횟수) |
 | `src/query_service/graph/` | State, 노드, 그래프 조립 |
 | `src/query_service/service.py` | 그래프 실행, State → 응답 변환, 감사 로그 |
 | `src/query_service/api.py` | FastAPI 앱 |

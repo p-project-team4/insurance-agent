@@ -16,7 +16,13 @@ from datetime import date
 
 from query_service import config
 from query_service.contracts import EmptyReason
-from query_service.ports import Components, Decision, EngineResult
+from query_service.ports import (
+    Components,
+    Decision,
+    EngineResult,
+    EngineStatus,
+    ValidationOutcome,
+)
 
 
 @dataclass(frozen=True)
@@ -234,11 +240,27 @@ class RuleClarifyDetector:
 
 
 # ---------------------------------------------------------------- ANSWER
-class MockQueryEngine:
-    """nl2sql_core 엔진 자리. 질문과 상관없이 형식만 맞는 가짜 결과를 돌려준다."""
+READ_ONLY_SQL = re.compile(r"^\s*(select|with)\b", re.IGNORECASE)
 
-    def run(self, question: str, target: str | None, history: list[dict]) -> EngineResult:
+
+class MockQueryEngine:
+    """nl2sql_core 엔진 자리. 질문과 상관없이 형식만 맞는 가짜 결과를 돌려준다.
+
+    실행 전 검사는 엔진 책임이라, 여기서는 '읽기 전용 SELECT인지'만 최소한으로 흉내 낸다.
+    """
+
+    def run(
+        self, question: str, target: str | None, history: list[dict], feedback: list[str]
+    ) -> EngineResult:
         t = target or "A"
+        sql = "SELECT 1; -- mock"
+        if not READ_ONLY_SQL.match(sql):
+            return EngineResult(
+                status=EngineStatus.RETRY,
+                reason_code="PRECHECK_NOT_READ_ONLY",
+                message="생성한 SQL이 읽기 전용 SELECT가 아닙니다.",
+                sql=sql,
+            )
         return EngineResult(
             answer=(
                 f"[mock] '{question}'에 대한 조회 결과 자리입니다. "
@@ -246,12 +268,94 @@ class MockQueryEngine:
             ),
             columns=["항목", "값"],
             rows=[["요청 대상자", t], ["이전 질문 수", len(history)]],
-            sql="SELECT 1; -- mock",
+            sql=sql,
             query_ir={"intent": "mock", "target": t},
             applied_rules=["mock 엔진: 실제 DB 조회 없음"],
             scope={"요청 대상자": t},
             validation=[{"check": "읽기 전용", "result": "통과"}],
         )
+
+
+# ---------------------------------------------------------------- 결과 검증
+# 결과 표에 나오면 안 되는 컬럼 (연루자 공개 범위: 가명 ID, 등장 사고, 역할만)
+FORBIDDEN_COLUMN = _rx(r"이름", r"성명", r"연락처", r"전화", r"주소", r"주민", r"name", r"phone")
+PASS, FAIL, SKIP = "통과", "실패", "해당 없음"
+
+
+class RuleResultValidator:
+    """docs/status-criteria.md 의 결과 검증 기준을 규칙으로 확인한다.
+
+    - 표 형식: 모든 행의 값 개수가 컬럼 수와 같다
+    - 결과 0건: 원인(empty_reason: NO_MATCH / NO_DATA_IN_RANGE)이 표시돼 있다
+    - 컬럼: 허용 컬럼만 있다 (allowed_columns가 있으면), 식별정보 컬럼이 없다
+    - 합계: 세부 값의 합이 전체 합계와 같다 (엔진이 total, total_column을 줄 때)
+
+    처음 실패한 검사의 코드를 failure_code로 돌려준다.
+    """
+
+    def __init__(self, allowed_columns: frozenset[str] | None = None) -> None:
+        self.allowed_columns = allowed_columns
+
+    def validate(
+        self, result: EngineResult, question: str, target: str | None
+    ) -> ValidationOutcome:
+        checks: list[dict[str, str]] = []
+        failure: tuple[str, str] | None = None
+
+        def record(check: str, ok: bool | None, code: str, message: str) -> None:
+            nonlocal failure
+            checks.append({"check": check, "result": SKIP if ok is None else PASS if ok else FAIL})
+            if ok is False and failure is None:
+                failure = (code, message)
+
+        width = len(result.columns)
+        record(
+            "표 형식(행 길이 = 컬럼 수)",
+            all(len(row) == width for row in result.rows),
+            "RESULT_SHAPE_MISMATCH",
+            "결과 표의 행 길이가 컬럼 수와 다릅니다.",
+        )
+        record(
+            "결과 0건이면 원인 표시",
+            None if result.rows else result.empty_reason is not None,
+            "RESULT_EMPTY_REASON_MISSING",
+            "결과가 0건인데 '조건에 맞는 데이터 없음'인지 '데이터 기간 밖'인지 "
+            "표시되지 않았습니다.",
+        )
+        bad = [c for c in result.columns if FORBIDDEN_COLUMN.search(c)]
+        if self.allowed_columns is not None:
+            bad += [c for c in result.columns if c not in self.allowed_columns and c not in bad]
+        record(
+            "허용 컬럼만 포함",
+            not bad,
+            "RESULT_FORBIDDEN_COLUMN",
+            f"허용되지 않은 컬럼이 결과에 있습니다: {', '.join(bad)}",
+        )
+        record(
+            "세부 합계 = 전체 합계",
+            self._totals_match(result),
+            "RESULT_TOTAL_MISMATCH",
+            "세부 값의 합이 전체 합계와 다릅니다.",
+        )
+
+        if failure is None:
+            return ValidationOutcome(ok=True, checks=checks)
+        return ValidationOutcome(
+            ok=False, checks=checks, failure_code=failure[0], message=failure[1]
+        )
+
+    @staticmethod
+    def _totals_match(result: EngineResult) -> bool | None:
+        if result.total is None or result.total_column is None:
+            return None
+        if result.total_column not in result.columns:
+            return False
+        i = result.columns.index(result.total_column)
+        try:
+            detail = sum(float(row[i]) for row in result.rows)
+        except (TypeError, ValueError, IndexError):
+            return False
+        return abs(detail - float(result.total)) < 1e-6
 
 
 def mock_components(**scope_kwargs) -> Components:
@@ -260,4 +364,5 @@ def mock_components(**scope_kwargs) -> Components:
         scope=RuleScopeChecker(**scope_kwargs),
         clarify=RuleClarifyDetector(),
         engine=MockQueryEngine(),
+        validator=RuleResultValidator(),
     )

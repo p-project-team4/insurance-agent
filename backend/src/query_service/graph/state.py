@@ -15,7 +15,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Any, TypedDict
 
-PIPELINE_VERSION = "mock-0.1"
+PIPELINE_VERSION = "mock-0.2"
 
 # 감사 로그(JSON 한 줄)에 남기는 필드.
 # 응답 본문(answer, table)은 크기와 개인정보 문제로 남기지 않는다.
@@ -37,6 +37,8 @@ LOG_FIELDS = (
     "row_count",
     "empty_reason",
     "validation",
+    "retry_count",
+    "retry_reasons",
     "error",
     "latency_ms",
 )
@@ -81,6 +83,13 @@ class GraphState(TypedDict, total=False):
     applied_rules: list[str]
     scope: dict[str, str]
     validation: list[dict[str, str]]
+    total: float | None  # 결과 검증용 전체 합계 (엔진이 줄 때만)
+    total_column: str | None  # total과 대조할 세부 값 컬럼
+
+    # ---- 재해석 (engine의 실행 전 검사 RETRY, validate_result 실패 시)
+    retry_count: int  # 지금까지 한 재해석 횟수 (처음 시도는 0)
+    retry_reasons: list[str]  # 시도별 실패 사유 코드. 다음 시도의 엔진 feedback으로 넘긴다
+    failure: dict[str, str] | None  # 이번 시도의 실패 {"stage", "code", "message"}
 
     # ---- 실행 기록 (로그용)
     node_trace: list[str]  # 지나간 노드 이름 순서 (턴마다 초기화)
@@ -116,6 +125,11 @@ def new_turn_state(session_id: str, question: str, target: str | None, turn: int
         "applied_rules": [],
         "scope": {},
         "validation": [],
+        "total": None,
+        "total_column": None,
+        "retry_count": 0,
+        "retry_reasons": [],
+        "failure": None,
         "node_trace": [],
         "node_ms": {},
         "error": None,
