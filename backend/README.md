@@ -118,6 +118,13 @@ RESOLVED는 `query_ir`를 들고 engine으로, CLARIFY/BLOCK/ABSTAIN은 그대�
 
 테스트는 가짜 interpreter를 넣으므로 API 키 없이 돈다 (`tests/test_semantic_adapter.py`).
 
+### NL2SQL 엔진 연결 (`adapters/nl2sql.py`, 골격)
+
+`Nl2SqlEngineAdapter.run(ir, scope)`가 Query IR·Scope를 `nl2sql_core` 형식으로 다시 검증해 `compile_ir`를 부른다.
+`CompileError`는 `EngineResult(status=RETRY/BLOCK/CLARIFY)`로 바꾸고, 성공하면 실행기(`executor(sql, params)`)를 불러 `EXECUTED`를 돌려준다.
+실행기는 아직 없다(TODO). `nl2sql_core`는 필수 의존성이 아니며, 테스트(`tests/test_nl2sql_adapter.py`)는 설치돼 있지 않으면 건너뛴다
+(`pip install -e ../agent` 또는 `PYTHONPATH=../agent/src`).
+
 바꿀 때는 같은 메서드를 가진 객체를 `Components`에 넣어 `QueryService(components)`로 만든다. 노드·API 코드는 고치지 않는다.
 
 ## State 로그 필드
