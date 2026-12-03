@@ -30,7 +30,6 @@ pre-commit 설정(`.pre-commit-config.yaml`)은 저장소 루트에 있다. 훅�
 cp .env.example .env      # agent/.env 로 만들고 비밀번호 값을 채운다
 docker compose up -d      # 첫 기동 때 docker/postgres/init/ 스크립트가 읽기 전용 계정을 만든다
 docker compose ps         # STATUS 가 healthy 인지 확인
-docker compose stop       # 끄기 (데이터 유지)
 pytest -m db              # 계정 권한 통합 테스트 (DB가 꺼져 있으면 skip)
 ```
 
@@ -61,7 +60,11 @@ python -m nl2sql_core.data.load --replace   # 데이터가 있어도 같은 트�
 
 정답을 아는 테스트 사례는 `tests/scenarios.py`에 있다.
 
-데이터는 이름 있는 볼륨 `pgdata`에 남으므로 `docker compose stop`/`down` 후 다시 켜도 유지된다.
+작업이 끝나면 DB를 끈다. 데이터는 이름 있는 볼륨 `pgdata`에 남으므로 `stop`/`down` 후 다시 켜도 유지된다.
+
+```bash
+docker compose stop       # 끄기 (데이터 유지)
+```
 
 > **경고:** `docker compose down -v` 는 볼륨까지 지워서 적재한 데이터가 전부 사라진다.
 > init 스크립트는 볼륨이 비어 있을 때만 실행되므로, `agent/.env` 의 계정 정보를 바꿨다면

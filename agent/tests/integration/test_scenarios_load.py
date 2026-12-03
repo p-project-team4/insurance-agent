@@ -265,7 +265,7 @@ def test_efctv_rst_999912_become_null_and_end_dt_keeps_999912(loaded):
         loaded,
         "SELECT pol_sn, ct_efctv_dt, ct_rst_dt FROM sdb1_i_ct_cont "
         "WHERE pol_sn IN (900000805, 900000806) AND ct_efctv_dt IS NOT NULL "
-        "ORDER BY pol_sn, ct_efctv_dt",
+        "ORDER BY pol_sn, ct_efctv_dt, ct_rst_dt NULLS FIRST",
     )
     assert rows == [
         (900000805, "201907", None),
