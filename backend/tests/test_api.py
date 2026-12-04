@@ -75,9 +75,58 @@ def test_abstain_out_of_range_has_empty_reason(client: TestClient) -> None:
 
 
 def test_explicit_year_inside_range_is_not_abstain(client: TestClient) -> None:
-    assert post(client, "A 2024년 사고 몇 건이야").json()["status"] == "ANSWER"
-    assert post(client, "A 2019년 사고 몇 건이야").json()["status"] == "ABSTAIN"
+    # 데이터 기간: 2018.06 ~ 2020.06 (config.py)
+    assert post(client, "A 2019년 사고 몇 건이야").json()["status"] == "ANSWER"
+    assert post(client, "A 2024년 사고 몇 건이야").json()["status"] == "ABSTAIN"
     assert post(client, "1999년 사고 보여줘").json()["status"] == "ABSTAIN"
+    # 연도만 있으면 그 해가 기간과 겹치면 통과 (2018년, 2020년은 일부만 겹쳐도 통과)
+    assert post(client, "A 2018년 사고 몇 건이야").json()["status"] == "ANSWER"
+    assert post(client, "A 2020년 사고 몇 건이야").json()["status"] == "ANSWER"
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("A 2018년 3월 사고 보여줘", "ABSTAIN"),  # 시작(2018.06) 전
+        ("A 2018년 5월 사고 보여줘", "ABSTAIN"),  # 시작 바로 전 달
+        ("A 2018년 6월 사고 보여줘", "ANSWER"),  # 시작 달
+        ("A 2018년 7월 사고 보여줘", "ANSWER"),
+        ("A 2020년 6월 사고 보여줘", "ANSWER"),  # 마지막 달
+        ("A 2020년 7월 사고 보여줘", "ABSTAIN"),  # 마지막 바로 다음 달
+        ("A 2020년7월 사고 보여줘", "ABSTAIN"),  # 띄어쓰기 없음
+        ("A 2019년 3월부터 2020년 7월까지 사고", "ABSTAIN"),  # 하나라도 밖이면 보류
+        ("A 2019년 13월 사고 보여줘", "ANSWER"),  # 잘못된 월은 연도만 본다
+    ],
+)
+def test_explicit_month_is_checked_by_month(
+    client: TestClient, question: str, expected: str
+) -> None:
+    body = post(client, question).json()
+    assert body["status"] == expected
+    if expected == "ABSTAIN":
+        assert body["reason_code"] == "ABSTAIN_OUT_OF_RANGE"
+        assert "2018.06~2020.06" in body["message"]
+
+
+def test_data_period_comes_from_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+
+    from query_service import config
+
+    monkeypatch.setenv("QUERY_SERVICE_DATA_START", "2024-01-01")
+    monkeypatch.setenv("QUERY_SERVICE_DATA_END", "2024-12-31")
+    reloaded = importlib.reload(config)
+    try:
+        from query_service.mocks import RuleScopeChecker
+
+        checker = RuleScopeChecker()
+        assert (checker.data_start, checker.data_end) == (reloaded.DATA_START, reloaded.DATA_END)
+        assert checker.check("2024년 3월 사고", None, []).hit is False
+        assert checker.check("2019년 사고", None, []).hit is True
+    finally:
+        monkeypatch.delenv("QUERY_SERVICE_DATA_START")
+        monkeypatch.delenv("QUERY_SERVICE_DATA_END")
+        importlib.reload(config)
 
 
 @pytest.mark.parametrize(

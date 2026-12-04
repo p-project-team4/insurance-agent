@@ -14,8 +14,18 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 
-from query_service.contracts import EmptyReason
-from query_service.ports import Components, Decision, EngineResult
+from query_service import config
+from query_service.contracts import EmptyReason, InternalStatus
+from query_service.ports import (
+    Components,
+    Decision,
+    EngineResult,
+    EngineStatus,
+    Interpretation,
+    QueryIR,
+    Scope,
+    ValidationOutcome,
+)
 
 
 @dataclass(frozen=True)
@@ -127,20 +137,25 @@ ABSTAIN_RULES = [
 
 RELATIVE_THIS_YEAR = _rx(r"올해", r"금년", r"이번\s*(해|달)")
 # 네 자리 연도는 모두 잡는다 (1999년처럼 2000년대 밖도 범위 검사 대상).
-EXPLICIT_YEAR = re.compile(r"(?<!\d)(\d{4})\s*년")
+# 바로 뒤에 "M월"이 붙어 있으면 월까지 읽는다 (예: "2018년 3월", "2020년7월").
+EXPLICIT_YEAR_MONTH = re.compile(r"(?<!\d)(\d{4})\s*년(?:\s*(\d{1,2})\s*월)?")
 
 
 class RuleScopeChecker:
-    """지원 항목과 데이터 기간을 검사한다. 데이터 기간은 실제 DB 메타가 생기면 거기서 읽는다."""
+    """지원 항목과 데이터 기간을 검사한다.
+
+    데이터 기간 기본값은 config.py(DATA_START, DATA_END) 한 곳에서 읽는다.
+    실제 DB 메타가 생기면 거기서 읽도록 바꾼다.
+    """
 
     def __init__(
         self,
-        data_start: date = date(2024, 1, 1),
-        data_end: date = date(2024, 12, 31),
+        data_start: date | None = None,
+        data_end: date | None = None,
         today: Callable[[], date] = date.today,
     ) -> None:
-        self.data_start = data_start
-        self.data_end = data_end
+        self.data_start = data_start or config.DATA_START
+        self.data_end = data_end or config.DATA_END
         self.today = today
 
     def check(self, question: str, target: str | None, history: list[dict]) -> Decision:
@@ -149,11 +164,24 @@ class RuleScopeChecker:
             return decision
         return self._check_period(question)
 
+    def _in_range(self, year: int, month: int | None) -> bool:
+        """월이 있으면 (연, 월)로, 연도만 있으면 그 해가 데이터 기간과 겹치는지로 판단한다."""
+        if month is None:
+            return self.data_start.year <= year <= self.data_end.year
+        start = (self.data_start.year, self.data_start.month)
+        end = (self.data_end.year, self.data_end.month)
+        return start <= (year, month) <= end
+
     def _check_period(self, question: str) -> Decision:
-        years: list[int] = [int(y) for y in EXPLICIT_YEAR.findall(question)]
+        mentions: list[tuple[int, int | None]] = []
+        for year, month in EXPLICIT_YEAR_MONTH.findall(question):
+            m = int(month) if month else None
+            if m is not None and not 1 <= m <= 12:
+                m = None  # "2019년 13월" 같은 잘못된 월은 연도만 본다
+            mentions.append((int(year), m))
         if RELATIVE_THIS_YEAR.search(question):
-            years.append(self.today().year)
-        out_of_range = [y for y in years if not self.data_start.year <= y <= self.data_end.year]
+            mentions.append((self.today().year, None))
+        out_of_range = [ym for ym in mentions if not self._in_range(*ym)]
         if not out_of_range:
             return Decision.passed()
         period = f"{self.data_start:%Y.%m}~{self.data_end:%Y.%m}"
@@ -214,25 +242,166 @@ class RuleClarifyDetector:
         return Decision.passed()
 
 
-# ---------------------------------------------------------------- ANSWER
-class MockQueryEngine:
-    """nl2sql_core 엔진 자리. 질문과 상관없이 형식만 맞는 가짜 결과를 돌려준다."""
+# ---------------------------------------------------------------- 해석 (Query IR)
+# mock이 만드는 IR의 지표 ID. 지표·차원 ID는 시맨틱 레이어 카탈로그
+# (semantic_layer/src/semantic_layer/catalog/metrics.yaml)를 기준으로 한다.
+MOCK_METRIC = "demo_count"
+DEFAULT_TARGET = "A"
 
-    def run(self, question: str, target: str | None, history: list[dict]) -> EngineResult:
-        t = target or "A"
+
+class MockInterpreter:
+    """시맨틱 레이어 자리. 질문과 상관없이 대상자만 채운 고정 Query IR을 돌려준다 (항상 RESOLVED).
+
+    실제 해석은 semantic_adapter.SemanticLayerInterpreter(semantic_layer.resolve)로 바꾼다.
+    """
+
+    def interpret(
+        self,
+        question: str,
+        target: str | None,
+        history: list[dict],
+        previous_ir: QueryIR | None,
+        feedback: list[str],
+    ) -> Interpretation:
+        ir = QueryIR(subject=target or DEFAULT_TARGET, metrics=[MOCK_METRIC])
+        return Interpretation(
+            status=InternalStatus.RESOLVED,
+            query_ir=ir,
+            applied_rules=["mock 해석: 고정 Query IR"],
+        )
+
+
+# mock에서 숫자가 아닌 가명 ID(A, 홍길동 등)를 대신할 가명 차주번호
+MOCK_JOIN_SN = 1
+
+
+class MockTargetScope:
+    """요청 대상자 → 허용 범위. 숫자 ID는 그대로, 그 밖의 가명 ID는 MOCK_JOIN_SN으로 둔다.
+
+    TODO(권한): 화면의 가명 ID와 DB 가명 차주번호(join_sn)를 잇는 규칙이 정해지면 바꾼다.
+    """
+
+    def resolve(self, target: str | None) -> Scope | None:
+        t = target or DEFAULT_TARGET
+        sn = int(t) if t.isascii() and t.isdigit() else MOCK_JOIN_SN
+        return Scope(allowed_join_sns=frozenset({sn}))
+
+
+# ---------------------------------------------------------------- 조회 (엔진)
+READ_ONLY_SQL = re.compile(r"^\s*(select|with)\b", re.IGNORECASE)
+
+
+class MockQueryEngine:
+    """nl2sql_core 엔진 자리. IR과 상관없이 형식만 맞는 가짜 결과를 돌려준다 (EXECUTED).
+
+    실행 전 검사는 엔진 책임이라, 여기서는 '읽기 전용 SELECT인지'만 최소한으로 흉내 낸다.
+    """
+
+    def run(self, ir: QueryIR, scope: Scope) -> EngineResult:
+        sql = "SELECT 1; -- mock"
+        if not READ_ONLY_SQL.match(sql):
+            return EngineResult(
+                status=EngineStatus.RETRY,
+                reason_code="PRECHECK_NOT_READ_ONLY",
+                message="생성한 SQL이 읽기 전용 SELECT가 아닙니다.",
+                sql=sql,
+            )
         return EngineResult(
+            status=EngineStatus.EXECUTED,
             answer=(
-                f"[mock] '{question}'에 대한 조회 결과 자리입니다. "
+                f"[mock] 대상자 {ir.subject}의 {', '.join(ir.metrics)} 조회 결과 자리입니다. "
                 "NL2SQL 엔진 연결 후 실제 값이 나옵니다."
             ),
             columns=["항목", "값"],
-            rows=[["요청 대상자", t], ["이전 질문 수", len(history)]],
-            sql="SELECT 1; -- mock",
-            query_ir={"intent": "mock", "target": t},
+            rows=[["요청 대상자", ir.subject], ["지표", ", ".join(ir.metrics)]],
+            sql=sql,
+            query_ir=ir.model_dump(mode="json"),
             applied_rules=["mock 엔진: 실제 DB 조회 없음"],
-            scope={"요청 대상자": t},
+            scope={"요청 대상자": ir.subject},
             validation=[{"check": "읽기 전용", "result": "통과"}],
         )
+
+
+# ---------------------------------------------------------------- 결과 검증
+# 결과 표에 나오면 안 되는 컬럼 (연루자 공개 범위: 가명 ID, 등장 사고, 역할만)
+FORBIDDEN_COLUMN = _rx(r"이름", r"성명", r"연락처", r"전화", r"주소", r"주민", r"name", r"phone")
+PASS, FAIL, SKIP = "통과", "실패", "해당 없음"
+
+
+class RuleResultValidator:
+    """docs/status-criteria.md 의 결과 검증 기준을 규칙으로 확인한다.
+
+    - 표 형식: 모든 행의 값 개수가 컬럼 수와 같다
+    - 결과 0건: 원인(empty_reason: NO_MATCH / NO_DATA_IN_RANGE)이 표시돼 있다
+    - 컬럼: 허용 컬럼만 있다 (allowed_columns가 있으면), 식별정보 컬럼이 없다
+    - 합계: 세부 값의 합이 전체 합계와 같다 (엔진이 total, total_column을 줄 때)
+
+    처음 실패한 검사의 코드를 failure_code로 돌려준다.
+    """
+
+    def __init__(self, allowed_columns: frozenset[str] | None = None) -> None:
+        self.allowed_columns = allowed_columns
+
+    def validate(
+        self, result: EngineResult, question: str, target: str | None
+    ) -> ValidationOutcome:
+        checks: list[dict[str, str]] = []
+        failure: tuple[str, str] | None = None
+
+        def record(check: str, ok: bool | None, code: str, message: str) -> None:
+            nonlocal failure
+            checks.append({"check": check, "result": SKIP if ok is None else PASS if ok else FAIL})
+            if ok is False and failure is None:
+                failure = (code, message)
+
+        width = len(result.columns)
+        record(
+            "표 형식(행 길이 = 컬럼 수)",
+            all(len(row) == width for row in result.rows),
+            "RESULT_SHAPE_MISMATCH",
+            "결과 표의 행 길이가 컬럼 수와 다릅니다.",
+        )
+        record(
+            "결과 0건이면 원인 표시",
+            None if result.rows else result.empty_reason is not None,
+            "RESULT_EMPTY_REASON_MISSING",
+            "결과가 0건인데 '조건에 맞는 데이터 없음'인지 '데이터 기간 밖'인지 "
+            "표시되지 않았습니다.",
+        )
+        bad = [c for c in result.columns if FORBIDDEN_COLUMN.search(c)]
+        if self.allowed_columns is not None:
+            bad += [c for c in result.columns if c not in self.allowed_columns and c not in bad]
+        record(
+            "허용 컬럼만 포함",
+            not bad,
+            "RESULT_FORBIDDEN_COLUMN",
+            f"허용되지 않은 컬럼이 결과에 있습니다: {', '.join(bad)}",
+        )
+        record(
+            "세부 합계 = 전체 합계",
+            self._totals_match(result),
+            "RESULT_TOTAL_MISMATCH",
+            "세부 값의 합이 전체 합계와 다릅니다.",
+        )
+
+        if failure is None:
+            return ValidationOutcome(ok=True, checks=checks)
+        return ValidationOutcome(
+            ok=False, checks=checks, failure_code=failure[0], message=failure[1]
+        )
+
+    @staticmethod
+    def _totals_match(result: EngineResult) -> bool | None:
+        if result.total is None or result.total_column is None:
+            return None
+        if result.total_column not in result.columns:
+            return False
+        i = result.columns.index(result.total_column)
+        try:
+            detail = sum(float(row[i]) for row in result.rows)
+        except (TypeError, ValueError, IndexError):
+            return False
+        return abs(detail - float(result.total)) < 1e-6
 
 
 def mock_components(**scope_kwargs) -> Components:
@@ -240,5 +409,8 @@ def mock_components(**scope_kwargs) -> Components:
         guard=RuleGuard(),
         scope=RuleScopeChecker(**scope_kwargs),
         clarify=RuleClarifyDetector(),
+        interpreter=MockInterpreter(),
+        target_scope=MockTargetScope(),
         engine=MockQueryEngine(),
+        validator=RuleResultValidator(),
     )

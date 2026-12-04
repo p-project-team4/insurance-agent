@@ -23,15 +23,28 @@ from query_service.contracts import (
 from query_service.graph import build_graph, new_turn_state
 from query_service.graph.state import LOG_FIELDS
 from query_service.logging_config import AUDIT_LOGGER
-from query_service.mocks import mock_components
 from query_service.ports import Components
+from query_service.wiring import default_components
 
 audit_log = logging.getLogger(AUDIT_LOGGER)
 
 
 class QueryService:
-    def __init__(self, components: Components | None = None, checkpointer=None) -> None:
-        self.graph = build_graph(components or mock_components(), checkpointer)
+    def __init__(
+        self,
+        components: Components | None = None,
+        checkpointer=None,
+        *,
+        enable_result_validation: bool | None = None,
+        max_retries: int | None = None,
+    ) -> None:
+        # enable_result_validation, max_retries를 안 주면 config.py 값을 쓴다.
+        self.graph = build_graph(
+            components or default_components(),  # 환경변수 QUERY_SERVICE_INTERPRETER
+            checkpointer,
+            enable_result_validation=enable_result_validation,
+            max_retries=max_retries,
+        )
         # 같은 session_id 요청이 겹치면 둘 다 같은 체크포인트에서 시작해 한쪽 턴이 history에서
         # 사라질 수 있다. 그래서 세션마다 잠금을 두고 한 번에 한 턴만 실행한다.
         # 프로세스 안에서만 유효하다. 워커를 여러 개 띄우면 공유 저장소 기반 잠금이 필요하다.
@@ -78,8 +91,9 @@ def to_response(state: dict[str, Any]) -> QueryResponse:
             row_count=state.get("row_count"),
             empty_reason=state.get("empty_reason"),
             validation=[ValidationItem(**v) for v in state.get("validation") or []],
-            sql=state.get("sql"),
-            query_ir=state.get("query_ir"),
+            # SQL·Query IR은 ANSWER일 때만 보여준다 (재시도 끝 ABSTAIN이면 로그에만 남는다)
+            sql=state.get("sql") if status is Status.ANSWER else None,
+            query_ir=state.get("query_ir") if status is Status.ANSWER else None,
         ),
         request_id=state.get("request_id"),
         reason_code=state.get("reason_code"),

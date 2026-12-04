@@ -3,8 +3,16 @@
 흐름:  guard ─BLOCK→ respond
          └→ scope ─ABSTAIN→ respond
               └→ clarify ─CLARIFY→ respond
-                   └→ engine(ANSWER) → respond
+                   └→ interpret ─CLARIFY/BLOCK/ABSTAIN→ respond
+                        └─RESOLVED→ engine ─CLARIFY/BLOCK/ABSTAIN→ respond
+                                      │  └─RETRY(실행 전 검사 실패)→ retry
+                                      └─EXECUTED→ validate_result ─통과→ respond (ANSWER)
+                                                       └─실패→ retry
+         retry ─한도 안→ interpret (재해석, 실패 사유를 feedback으로 전달)
+           └─한도 초과→ respond (ABSTAIN)
 
+해석은 interpret 노드(QueryInterpreter), 실행 전 검사는 엔진 책임,
+결과 검증은 validate_result 노드가 한다. 상태 변환표는 insurance_common/contracts.py 참고.
 노드는 ports.py의 Protocol만 부르므로, 모듈을 바꿔도 이 파일은 고치지 않는다.
 """
 
@@ -14,22 +22,44 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from query_service.contracts import Status
+from query_service.contracts import ReasonCode, Status
 from query_service.graph.state import GraphState, Turn
-from query_service.ports import Components, Decision
+from query_service.ports import (
+    Components,
+    Decision,
+    EngineResult,
+    EngineStatus,
+    Interpretation,
+    QueryIR,
+)
 
 NodeFn = Callable[[GraphState], dict[str, Any]]
 
+# 실패 단계 → 재해석 한도를 넘었을 때의 최종 사유 코드 (docs/status-criteria.md)
+STAGE_PRECHECK = "precheck"
+STAGE_VALIDATION = "validation"
+EXHAUSTED_REASON = {
+    STAGE_PRECHECK: ReasonCode.ABSTAIN_PRECHECK_FAILED,
+    STAGE_VALIDATION: ReasonCode.ABSTAIN_RESULT_INVALID,
+}
+EXHAUSTED_MESSAGE = {
+    STAGE_PRECHECK: "조회문을 {n}번 만들었지만 실행 전 검사를 통과하지 못해 "
+    "답을 확정할 수 없습니다.",
+    STAGE_VALIDATION: "{n}번 조회했지만 결과 검증을 통과하지 못해 답을 확정할 수 없습니다.",
+}
+
 
 def _timed(name: str, fn: NodeFn) -> NodeFn:
-    """노드 실행 시간과 지나간 순서를 State에 남긴다."""
+    """노드 실행 시간과 지나간 순서를 State에 남긴다 (재시도로 다시 지나가면 시간을 더한다)."""
 
     def wrapper(state: GraphState) -> dict[str, Any]:
         started = time.perf_counter()
         update = fn(state)
         elapsed = round((time.perf_counter() - started) * 1000, 3)
+        node_ms = dict(state.get("node_ms", {}))
+        node_ms[name] = round(node_ms.get(name, 0.0) + elapsed, 3)
         update["node_trace"] = [*state.get("node_trace", []), name]
-        update["node_ms"] = {**state.get("node_ms", {}), name: elapsed}
+        update["node_ms"] = node_ms
         return update
 
     wrapper.__name__ = name
@@ -52,7 +82,49 @@ def _decision_update(status: Status, decision: Decision) -> dict[str, Any]:
     return update
 
 
-def make_nodes(c: Components) -> dict[str, NodeFn]:
+def _interpretation_update(i: Interpretation) -> dict[str, Any]:
+    if i.resolved:
+        assert i.query_ir is not None
+        return {
+            "query_ir": i.query_ir.model_dump(mode="json"),
+            "interpret_rules": list(i.applied_rules),
+            "applied_rules": list(i.applied_rules),
+        }
+    return {
+        "status": Status(i.status).value,
+        "reason_code": i.reason_code,
+        "message": i.message,
+        "applied_rules": list(i.applied_rules),
+        "clarify_options": list(i.clarify_options),
+        # 재해석 중 멈춘 경우 이전 시도의 답·표가 남지 않게 비운다
+        "query_ir": None,
+        "answer": "",
+        "columns": [],
+        "rows": [],
+        "sql": None,
+    }
+
+
+def _result_update(r: EngineResult) -> dict[str, Any]:
+    return {
+        "answer": r.answer,
+        "columns": r.columns,
+        "rows": r.rows,
+        "sql": r.sql,
+        "query_ir": r.query_ir,
+        "row_count": r.effective_row_count,
+        "empty_reason": r.empty_reason.value if r.empty_reason else None,
+        "applied_rules": r.applied_rules,
+        "scope": r.scope,
+        "validation": list(r.validation),
+        "total": r.total,
+        "total_column": r.total_column,
+    }
+
+
+def make_nodes(
+    c: Components, *, enable_result_validation: bool, max_retries: int
+) -> dict[str, NodeFn]:
     def guard(state: GraphState) -> dict[str, Any]:
         d = c.guard.check(state["question"], state.get("target"), state.get("history", []))
         return _decision_update(Status.BLOCK, d)
@@ -65,21 +137,102 @@ def make_nodes(c: Components) -> dict[str, NodeFn]:
         d = c.clarify.check(state["question"], state.get("target"), state.get("history", []))
         return _decision_update(Status.CLARIFY, d)
 
+    def interpret(state: GraphState) -> dict[str, Any]:
+        """질문 → Query IR. 재해석(retry 뒤)이면 이전 실패 사유를 feedback으로 넘긴다."""
+        prev = state.get("previous_ir")
+        i = c.interpreter.interpret(
+            state["question"],
+            state.get("target"),
+            state.get("history", []),
+            QueryIR.model_validate(prev) if prev else None,
+            list(state.get("retry_reasons", [])),
+        )
+        return _interpretation_update(i)
+
     def engine(state: GraphState) -> dict[str, Any]:
-        r = c.engine.run(state["question"], state.get("target"), state.get("history", []))
-        return {
-            "status": Status.ANSWER.value,
-            "answer": r.answer,
-            "columns": r.columns,
-            "rows": r.rows,
-            "sql": r.sql,
-            "query_ir": r.query_ir,
-            "row_count": len(r.rows),
-            "empty_reason": r.empty_reason.value if r.empty_reason else None,
-            "applied_rules": r.applied_rules,
-            "scope": r.scope,
-            "validation": r.validation,
-        }
+        """Query IR → SQL·실행 전 검사·실행 (엔진 책임). 상태는 EXECUTED가 아닐 때만 정한다."""
+        ir = QueryIR.model_validate(state["query_ir"])
+        scope = c.target_scope.resolve(state.get("target"))
+        if scope is None:
+            return {
+                "status": Status.BLOCK.value,
+                "reason_code": ReasonCode.BLOCK_SCOPE_VIOLATION.value,
+                "message": "요청 대상자가 허용된 조회 범위 밖입니다.",
+                "answer": "",
+                "columns": [],
+                "rows": [],
+            }
+        r = c.engine.run(ir, scope)
+        update = _result_update(r)
+        update["query_ir"] = r.query_ir or state["query_ir"]
+        update["applied_rules"] = [*state.get("interpret_rules", []), *r.applied_rules]
+        update["failure"] = None
+        if r.status is EngineStatus.RETRY:
+            update["failure"] = {
+                "stage": STAGE_PRECHECK,
+                "code": r.reason_code or "PRECHECK_FAILED",
+                "message": r.message or "",
+            }
+        elif r.status is not EngineStatus.EXECUTED:  # BLOCK / ABSTAIN / CLARIFY
+            # 엔진이 실행 전 검사에서 멈춘 결과는 그대로 따른다. 표·답변은 내보내지 않는다.
+            update.update(
+                status=r.status.value,
+                reason_code=r.reason_code,
+                message=r.message,
+                answer="",
+                columns=[],
+                rows=[],
+            )
+        return update
+
+    def validate_result(state: GraphState) -> dict[str, Any]:
+        """실행 결과를 검증한다. 통과하면 ANSWER, 실패하면 failure를 남겨 retry로 보낸다."""
+        if not enable_result_validation:
+            skipped = {"check": "결과 검증", "result": "꺼짐"}
+            return {"status": Status.ANSWER.value, "validation": [*state["validation"], skipped]}
+        result = EngineResult(
+            answer=state.get("answer", ""),
+            columns=state.get("columns", []),
+            rows=state.get("rows", []),
+            sql=state.get("sql"),
+            query_ir=state.get("query_ir"),
+            empty_reason=state.get("empty_reason"),
+            total=state.get("total"),
+            total_column=state.get("total_column"),
+        )
+        outcome = c.validator.validate(result, state["question"], state.get("target"))
+        update: dict[str, Any] = {"validation": [*state["validation"], *outcome.checks]}
+        if outcome.ok:
+            update["status"] = Status.ANSWER.value
+        else:
+            update["failure"] = {
+                "stage": STAGE_VALIDATION,
+                "code": outcome.failure_code or "RESULT_INVALID",
+                "message": outcome.message or "",
+            }
+        return update
+
+    def retry(state: GraphState) -> dict[str, Any]:
+        """실패 사유를 쌓고 재해석 횟수를 센다. 한도를 넘으면 ABSTAIN으로 끝낸다."""
+        # 한도 안이면 interpret로 돌아가 retry_reasons(이전 실패 사유)를 feedback으로 넘긴다.
+        # 상한은 config.MAX_REINTERPRET_RETRIES=2(처음 포함 3회),
+        # 근거: Self-Refine·LitE-SQL 등에서 개선은 첫 1~2회에 집중.
+        failure = state["failure"] or {}
+        reasons = [*state.get("retry_reasons", []), failure.get("code", "UNKNOWN")]
+        count = state.get("retry_count", 0)
+        if count >= max_retries:
+            stage = failure.get("stage", STAGE_VALIDATION)
+            return {
+                "status": Status.ABSTAIN.value,
+                "reason_code": EXHAUSTED_REASON[stage].value,
+                "message": EXHAUSTED_MESSAGE[stage].format(n=count + 1),
+                "retry_reasons": reasons,
+                # 확정되지 않은 답·표는 내보내지 않는다 (sql·query_ir은 감사 로그용으로 남긴다)
+                "answer": "",
+                "columns": [],
+                "rows": [],
+            }
+        return {"retry_count": count + 1, "retry_reasons": reasons, "failure": None}
 
     def respond(state: GraphState) -> dict[str, Any]:
         """턴을 마무리하고 history에 요약을 붙인다 (다음 질문의 맥락)."""
@@ -89,7 +242,11 @@ def make_nodes(c: Components) -> dict[str, NodeFn]:
             "reason_code": state.get("reason_code"),
             "query_ir": state.get("query_ir"),
         }
-        return {"history": [turn]}
+        update: dict[str, Any] = {"history": [turn]}
+        # 답한 턴의 IR만 다음 턴 맥락(previous_ir)으로 남긴다. 그 밖의 턴은 이전 값을 유지한다.
+        if state["status"] == Status.ANSWER.value and state.get("query_ir"):
+            update["previous_ir"] = state["query_ir"]
+        return update
 
     return {
         name: _timed(name, fn)
@@ -97,7 +254,10 @@ def make_nodes(c: Components) -> dict[str, NodeFn]:
             "guard": guard,
             "scope": scope,
             "clarify": clarify,
+            "interpret": interpret,
             "engine": engine,
+            "validate_result": validate_result,
+            "retry": retry,
             "respond": respond,
         }.items()
     }
@@ -110,4 +270,18 @@ def route_after(next_node: str) -> Callable[[GraphState], str]:
         return "respond" if state.get("status") else next_node
 
     route.__name__ = f"route_to_{next_node}"
+    return route
+
+
+def route_after_check(next_node: str) -> Callable[[GraphState], str]:
+    """engine·validate_result 뒤 분기: 상태가 정해졌으면 respond, 실패면 retry, 아니면 다음 노드."""
+
+    def route(state: GraphState) -> str:
+        if state.get("status"):
+            return "respond"
+        if state.get("failure"):
+            return "retry"
+        return next_node
+
+    route.__name__ = f"route_check_to_{next_node}"
     return route
