@@ -136,7 +136,7 @@ flowchart TD
 | `CLARIFY_NO_DATE_TYPE` | 기간 기준 날짜를 알 수 없음 | 엔진 | PR #21 |
 | `RETRY_COMPILE_FAILED` | IR을 SQL로 바꾸지 못함, 재해석 신호 (응답에 나가지 않음) | 엔진 | PR #21 |
 | `CLARIFY_AMBIGUOUS_IR` | Judge가 IR이 질문과 다르게 해석될 수 있다고 판단 | 검증 | 이 문서 제안, PR #25 반영 |
-| `ABSTAIN_JUDGE_FAILED` | Judge 재해석 한도 초과 | 검증 | 이 문서 제안, PR #25 반영 |
+| `ABSTAIN_JUDGE_FAILED` | Judge 재해석 한도 초과, 또는 판정 응답을 받지 못함(형식 불일치, 잘림) | 검증 | 이 문서 제안, PR #25 반영 |
 | `ABSTAIN_PRECHECK_FAILED` | 실행 전 검사 실패, 재해석 한도 초과 | 검증 | 이 문서 제안, PR #25 반영 |
 | `ABSTAIN_RESULT_INVALID` | 결과 검증 실패, 재해석 한도 초과 | 검증 | 이 문서 제안, PR #25 반영 |
 
