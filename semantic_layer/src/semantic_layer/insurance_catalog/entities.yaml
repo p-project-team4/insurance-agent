@@ -1,0 +1,43 @@
+accident:
+  name: 보험 사고
+  description: 조회 범위의 청구 기록에 등장한 사고번호로 구분한다. 같은 번호가 여러 사고월에 등장할 수 있으며 대표 사고월을 정하지 않는다.
+  status: active
+  grain: {description: 데이터상 고유 사고번호 하나, identity: [accident_id]}
+  attributes:
+    accident_id: {type: string}
+  relationships:
+    - {target_entity: claim, cardinality: one_to_many}
+claim:
+  name: 보험금 청구
+  description: 사고번호와 청구번호의 조합으로 식별한다. 청구번호는 다른 사고에서 재사용될 수 있다. 논리 관계는 모든 청구에 지급 기록이 있거나 모든 지급 기록이 청구와 연결됨을 보장하지 않는다.
+  status: active
+  grain: {description: 고유 보험금 청구 한 건, identity: [accident_id, claim_id]}
+  attributes:
+    accident_id: {type: string}
+    claim_id: {type: string}
+    accident_month: {type: month}
+  relationships:
+    - {target_entity: payment_review, cardinality: one_to_many}
+    - {target_entity: payment_detail, cardinality: one_to_many}
+payment_review:
+  name: 지급심사 기록
+  description: 제공된 지급심사 기록을 각각 유지한다. 기술적 기록 식별자의 의미는 해당 데이터 버전에 한정된다.
+  status: active
+  grain: {description: 제공된 지급심사 기록 한 건, identity: [record_id]}
+  attributes:
+    record_id: {type: string}
+    accident_id: {type: string}
+    claim_id: {type: string}
+    payment_month: {type: month}
+    investigation_flag: {type: boolean}
+payment_detail:
+  name: 지급상세 기록
+  description: 중복을 포함하여 제공된 각 지급상세 기록을 유지한다. 기술적 기록 식별자로 실제 거래 건수 또는 버전 간 동일 거래를 판정할 수 없다.
+  status: active
+  grain: {description: 제공된 지급상세 기록 한 건, identity: [record_id]}
+  attributes:
+    record_id: {type: string}
+    accident_id: {type: string}
+    claim_id: {type: string}
+    payment_month: {type: month}
+    paid_amount: {type: number}

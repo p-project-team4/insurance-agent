@@ -8,6 +8,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    model_serializer,
     model_validator,
 )
 
@@ -59,6 +60,9 @@ class Attribute(CatalogModel):
 
 class Relationship(CatalogModel):
     target_entity: CatalogId
+    cardinality: (
+        Literal["one_to_one", "one_to_many", "many_to_one", "many_to_many"] | None
+    ) = None
 
 
 class Entity(CatalogItem):
@@ -84,7 +88,24 @@ class RowCount(AggregateCalculation):
 
 class AttributeAggregate(AggregateCalculation):
     operation: Literal["count", "count_distinct", "sum", "avg", "min", "max"]
-    attribute: CatalogId
+    attribute: CatalogId | None = None
+    attributes: Identity | None = None
+
+    @model_validator(mode="after")
+    def check_operands(self) -> Self:
+        if {"attribute", "attributes"} <= self.model_fields_set or (
+            self.attribute is None
+        ) == (self.attributes is None):
+            raise ValueError("attribute 또는 attributes 중 하나가 필요합니다.")
+        if self.attributes is not None and self.operation != "count_distinct":
+            raise ValueError("복합 attributes는 count_distinct만 지원합니다.")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_operand(self, serializer):
+        result = serializer(self)
+        result.pop("attributes" if self.attributes is None else "attribute", None)
+        return result
 
 
 Aggregate = Annotated[RowCount | AttributeAggregate, Field(discriminator="operation")]
@@ -175,7 +196,17 @@ class SemanticRule(RuleBase):
 
 
 class DefaultParams(CatalogModel):
-    time_dimension: CatalogId
+    # Phase 1 declarations specify a fixed time dimension.
+    time_dimension: CatalogId | None = None
+    handler: CatalogId = "default_time_dimension"
+
+    @model_validator(mode="after")
+    def check_fixed_dimension(self) -> Self:
+        if self.time_dimension is not None and self.handler != "default_time_dimension":
+            raise ValueError(
+                "고정 시간 차원은 default_time_dimension에서만 지정할 수 있습니다."
+            )
+        return self
 
 
 class DefaultRule(RuleBase):
@@ -186,7 +217,7 @@ class DefaultRule(RuleBase):
 
 
 class ConstraintParams(CatalogModel):
-    check: Literal["subject_matches_target", "period_required"]
+    check: CatalogId
 
 
 class ConstraintRule(RuleBase):
@@ -273,7 +304,7 @@ class LogicalCatalog(CatalogModel):
                     _reference(
                         getattr(self, section), target, f"rules.{key}.scope.{section}"
                     )
-            if isinstance(rule, DefaultRule):
+            if isinstance(rule, DefaultRule) and rule.params.time_dimension is not None:
                 self._check_time_dimension(
                     rule.params.time_dimension, f"rules.{key}.params.time_dimension"
                 )
@@ -308,11 +339,16 @@ class LogicalCatalog(CatalogModel):
             return calculation.numerator, calculation.denominator
 
         if isinstance(calculation, AttributeAggregate):
-            _reference(
-                entity.attributes,
-                calculation.attribute,
-                f"{path}.calculation.attribute",
-            )
+            if calculation.attribute is not None:
+                _reference(
+                    entity.attributes,
+                    calculation.attribute,
+                    f"{path}.calculation.attribute",
+                )
+            for attribute in calculation.attributes or ():
+                _reference(
+                    entity.attributes, attribute, f"{path}.calculation.attributes"
+                )
         for index, condition in enumerate(calculation.conditions):
             _reference(
                 entity.attributes,
@@ -323,4 +359,4 @@ class LogicalCatalog(CatalogModel):
 
     def _check_time_dimension(self, key: str, path: str) -> None:
         if not isinstance(_reference(self.dimensions, key, path), TimeDimension):
-            raise ValueError(f"{path}: '{key}'은 Time Dimension이어야 합니다.")
+            raise ValueError(f"{path}: '{key}'은 Time Dimension이어야 합니다.")  # noqa: TRY004 (Pydantic validation)

@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from semantic_layer import QueryIR, SemanticResult, resolve
 from semantic_layer.demo import SAMPLE, mock_interpreter
+from semantic_layer.intent import InterpretedIntent
 from semantic_layer.models import Period
 from semantic_layer.service import BUNDLED_CATALOG, load_catalog
 
@@ -17,7 +18,7 @@ def test_catalog_and_request_are_passed():
     previous = QueryIR(subject=SAMPLE.target_id, metrics=["demo_count"])
     request = SAMPLE.model_copy(update={"previous_ir": previous})
     interpreter = Mock(side_effect=mock_interpreter)
-    result = resolve(request, interpreter)
+    result = resolve(request, interpreter, catalog_dir=BUNDLED_CATALOG)
     prompt, payload = interpreter.call_args.args
     expected_catalog = load_catalog().model_dump()
     for entries in expected_catalog.values():
@@ -31,19 +32,6 @@ def test_catalog_and_request_are_passed():
     assert result.query_ir.metrics == ["demo_count"]
 
 
-def test_prompt_grounds_query_ir_in_request():
-    interpreter = Mock(side_effect=mock_interpreter)
-    resolve(SAMPLE, interpreter)
-    prompt, _ = interpreter.call_args.args
-    instructions = " ".join(prompt.split("<CATALOG>", 1)[0].split())
-
-    assert "subject에는 요청 JSON의 target_id를 그대로 복사한다." in instructions
-    assert "역할 근거가 없으면 null을 반환한다." in instructions
-    assert "요청한 항목이 없으면 []를 반환한다." in instructions
-    assert "집계를 나눌 기준이 없으면 []를 반환한다." in instructions
-    assert "조회 기간이 없으면 null을 반환한다." in instructions
-
-
 @pytest.mark.parametrize(
     "status,extra",
     [
@@ -54,21 +42,28 @@ def test_prompt_grounds_query_ir_in_request():
 )
 def test_nonresolved(status, extra):
     result = SemanticResult(status=status, **extra)
-    assert resolve(SAMPLE, Mock(return_value=result)) == result
+    intent = InterpretedIntent(status=status, **extra)
+    assert (
+        resolve(SAMPLE, Mock(return_value=intent), catalog_dir=BUNDLED_CATALOG)
+        == result
+    )
 
 
 @pytest.mark.parametrize(
     "overrides,expected",
     [
-        ({"metrics": ["unknown"]}, "ABSTAIN"),
-        ({"subject": "other"}, "BLOCK"),
-        ({"group_by": ["unknown"]}, "ABSTAIN"),
+        ({"metrics": ["unknown"]}, "RETRY"),
+        ({"target_change": True}, "BLOCK"),
+        ({"group_by": ["unknown"]}, "RETRY"),
     ],
 )
 def test_invalid_ir(overrides, expected):
-    fields = {"subject": SAMPLE.target_id, "metrics": ["demo_count"], **overrides}
-    output = SemanticResult(status="RESOLVED", query_ir=QueryIR(**fields))
-    assert resolve(SAMPLE, Mock(return_value=output)).status == expected
+    fields = {"metrics": ["demo_count"], **overrides}
+    output = InterpretedIntent(status="RESOLVED", **fields)
+    assert (
+        resolve(SAMPLE, Mock(return_value=output), catalog_dir=BUNDLED_CATALOG).status
+        == expected
+    )
 
 
 def test_inconsistent_status():
@@ -79,7 +74,10 @@ def test_inconsistent_status():
 def test_unknown_rule():
     output = mock_interpreter("", SAMPLE.model_dump_json())
     output.applied_rules = ["undefined"]
-    assert resolve(SAMPLE, Mock(return_value=output)).status == "ABSTAIN"
+    assert (
+        resolve(SAMPLE, Mock(return_value=output), catalog_dir=BUNDLED_CATALOG).status
+        == "RETRY"
+    )
 
 
 def test_previous_subject_checked_before_catalog_loading(tmp_path):
@@ -127,13 +125,13 @@ def test_local_catalog_preserves_nested_definitions(tmp_path):
             yaml.safe_dump(entries), encoding="utf-8"
         )
     assert load_catalog(tmp_path).model_dump() == catalog
-    expected = SemanticResult(
-        status="RESOLVED",
-        query_ir=QueryIR(subject=SAMPLE.target_id, metrics=["local_metric"]),
-    )
-    result = resolve(SAMPLE, Mock(return_value=expected), catalog_dir=tmp_path)
-    assert result == expected
-    assert result.applied_rules == []
+    intent = InterpretedIntent(status="RESOLVED", metrics=["local_metric"])
+    result = resolve(SAMPLE, Mock(return_value=intent), catalog_dir=tmp_path)
+    assert (
+        result.status == "CLARIFY"
+    )  # active scoped period_required now runs in Python
+    result = resolve(SAMPLE, mock_interpreter, catalog_dir=tmp_path)
+    assert result.status == "RESOLVED"  # demo_count is outside that scope
 
 
 def test_invalid_catalog_prevents_interpreter_call(tmp_path):
@@ -167,3 +165,17 @@ def test_mock_demo_runs_as_a_module():
     assert result.query_ir.subject == SAMPLE.target_id
     assert result.query_ir.metrics == ["demo_count"]
     assert result.applied_rules == ["demo_scope"]
+
+
+def test_synthetic_explicit_period_keeps_shared_ir_date_type():
+    intent = InterpretedIntent(
+        status="RESOLVED",
+        metrics=["demo_count"],
+        time_expression={"kind": "month", "month": "2020-06"},
+        time_dimension="accident_month",
+    )
+    result = resolve(SAMPLE, Mock(return_value=intent), catalog_dir=BUNDLED_CATALOG)
+    assert result.query_ir.period == Period(
+        start="2020-06", end="2020-06", date_type="accident_month"
+    )
+    assert result.default_rules == []
