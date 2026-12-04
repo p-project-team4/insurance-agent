@@ -69,8 +69,14 @@ def render_pipeline(resp: dict) -> None:
     if resp.get("status") == "ERROR":
         st.caption("응답을 받지 못해 백엔드가 어느 단계까지 처리했는지 알 수 없습니다.")
     elif states == {"확인 불가"}:
-        st.caption(f"처리 결과는 {STATUS_KO.get(resp.get('status'), resp.get('status'))}이지만, "
-                   "응답에 사유 코드가 없어 어느 단계에서 멈췄는지는 확인되지 않습니다.")
+        status_ko = STATUS_KO.get(resp.get("status"), resp.get("status"))
+        code = resp.get("reason_code")
+        if code:  # 사유 코드는 있는데 단계 구분 목록에 없는 새 코드
+            st.caption(f"처리 결과는 {status_ko}입니다. 사유 코드({code})가 화면의 단계 구분 목록에 없어 "
+                       "어느 단계에서 멈췄는지는 표시하지 않습니다.")
+        else:
+            st.caption(f"처리 결과는 {status_ko}이지만, 응답에 사유 코드가 없어 "
+                       "어느 단계에서 멈췄는지는 확인되지 않습니다.")
     elif "통과(추정)" in states:
         st.caption("(추정): 그 단계의 근거(해석 결과·실행 SQL·검증 항목)가 응답에 없어 최종 처리 상태로 미루어 본 것입니다.")
 
