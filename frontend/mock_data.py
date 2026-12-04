@@ -5,6 +5,8 @@
 - 평가셋 시트(S1~S6)의 39문항이 모두 응답되고, 처리 상태 4가지가 모두 나온다.
 - 응답의 처리 상태와 근거 문구는 시트의 "기대 처리"와 "확인 포인트"를 따른다.
 - 질문과 답변의 "A"는 사이드바에서 입력한 요청 대상자로 바뀐다.
+- query_ir은 Query IR 형식(subject, role, metrics, dimensions, period, group_by)을 흉내 낸 예시다.
+  지표·차원 이름도 예시이며, group_by에 월 차원(_month)이 있으면 화면에 타임라인 탭이 생긴다.
 """
 
 import copy
@@ -40,7 +42,7 @@ MOCK = {
             "row_count": 1,
             "validation": [_ok("요청 대상자 범위"), _ok("읽기 전용")],
             "sql": "SELECT claim_id, accident_ym, first_report_ym, region\nFROM claim\nWHERE person_id = :target AND line = 'AUTO';",
-            "query_ir": {"intent": "claim_overview", "target": "A", "filters": {"line": "AUTO"}},
+            "query_ir": {"subject": "A", "role": "insured", "metrics": ["claim_count"], "dimensions": ["accident_month", "report_month", "region"], "period": None, "group_by": []},
         },
     },
     "지급은 어떻게 나갔어": {
@@ -56,7 +58,7 @@ MOCK = {
             "row_count": 3,
             "validation": [_ok("조인 키 전체 사용"), _ok("행 불어남 없음")],
             "sql": "SELECT pay_ym, pay_reason, SUM(amount)\nFROM payment_detail\nWHERE claim_id = :claim\nGROUP BY pay_ym, pay_reason;",
-            "query_ir": {"intent": "payment_breakdown", "group_by": ["pay_ym", "pay_reason"]},
+            "query_ir": {"subject": "A", "role": "insured", "metrics": ["payment_amount"], "dimensions": [], "period": None, "group_by": ["payment_month", "payment_reason"]},
         },
     },
     "그래서 총 얼마 받은 거야": {
@@ -72,7 +74,7 @@ MOCK = {
             "row_count": 3,
             "validation": [_ok("계약 조인으로 인한 금액 중복 없음"), _ok("합계 = 지급 내역 합과 일치")],
             "sql": "SELECT SUM(amount) AS gross,\n       SUM(CASE WHEN amount < 0 THEN amount ELSE 0 END) AS recovered\nFROM payment_detail\nWHERE claim_id = :claim;",
-            "query_ir": {"intent": "payment_total", "measure": "net_amount"},
+            "query_ir": {"subject": "A", "role": "insured", "metrics": ["net_payment_amount"], "dimensions": [], "period": None, "group_by": []},
         },
     },
     "사고 나고 돈 받기까지 얼마나 걸렸어": {
@@ -85,7 +87,7 @@ MOCK = {
             "row_count": 1,
             "validation": [_ok("일 단위 수치를 만들어내지 않음")],
             "sql": "SELECT c.accident_ym, MIN(p.pay_ym) AS first_pay_ym\nFROM claim c JOIN payment p ON p.claim_id = c.claim_id\nWHERE c.claim_id = :claim\nGROUP BY c.accident_ym;",
-            "query_ir": {"intent": "time_to_first_payment", "unit": "month"},
+            "query_ir": {"subject": "A", "role": "insured", "metrics": ["months_to_first_payment"], "dimensions": ["accident_month"], "period": None, "group_by": []},
         },
     },
     "접수는 사고 바로 했어": {

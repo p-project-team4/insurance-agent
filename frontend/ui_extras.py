@@ -65,7 +65,6 @@ def render_report_panel(target: str, session_id: str | None) -> None:
     """회신 보고서 초안: 담은 항목 목록(빼기), 미리보기, 마크다운 다운로드."""
     init_report_state()
     items = st.session_state[REPORT_KEY]
-    st.subheader(f"회신 보고서 초안 ({len(items)}건)")
     if not items:
         st.caption("답변 아래 '보고서에 추가'를 누르면 여기에 쌓입니다. 확인된 사항과 제공하지 않은 항목을 나눠 정리합니다.")
         return
@@ -77,10 +76,9 @@ def render_report_panel(target: str, session_id: str | None) -> None:
             c1.markdown(f"`{it['status']}` {it['question']}")
             c2.button("✕", key=f"rm_report_{i}", on_click=_remove, args=(i,), help="보고서에서 빼기",
                       width="stretch")
-        request_no = st.text_input("요청 번호 (선택)", key="report_request_no", placeholder="예: SIU-2024-001")
-        st.caption("차단된 요청은 보고서에 질문 원문 없이 사유만 들어갑니다. SQL은 넣지 않습니다.")
+        st.caption("요청 번호는 위쪽 요청 건 바에서 입력합니다. 차단된 요청은 질문 원문 없이 사유만 들어가고, SQL은 넣지 않습니다.")
 
-    md = build_report(items, target, session_id, request_no or None)
+    md = build_report(items, target, session_id, st.session_state.get("request_no") or None)
     with tab_preview:
         with st.container(height=420):
             st.markdown(md)
