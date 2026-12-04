@@ -1,27 +1,15 @@
-"""시맨틱 레이어 어댑터: semantic_layer.resolve(SemanticRequest, interpreter) → Interpretation.
+"""Semantic Layer의 내부 재해석 신호와 공개 응답 상태를 그래프에 연결한다."""
 
-| SemanticResult.status | 그래프 처리                 | reason_code      |
-|-----------------------|-----------------------------|------------------|
-| RESOLVED              | query_ir를 들고 engine으로  | -                |
-| CLARIFY               | 그대로 응답 (clarification) | CLARIFY_SEMANTIC |
-| BLOCK                 | 그대로 응답 (reason)        | BLOCK_SEMANTIC   |
-| ABSTAIN               | 그대로 응답 (reason)        | ABSTAIN_SEMANTIC |
-
-SemanticResult에 사유 코드가 없어 상태별 일반 코드를 쓴다.
-
-interpreter는 semantic_layer.service.Interpreter (prompt, request_json) → SemanticResult 형식이다.
-테스트는 가짜 함수를 넣고, 실제 Claude는 wiring.default_components()가 환경변수로 켠다.
-"""
 
 from __future__ import annotations
 
 from pathlib import Path
 
 from semantic_layer import SemanticRequest, SemanticResult, resolve
-from semantic_layer.service import BUNDLED_CATALOG, Interpreter
+from semantic_layer.service import INSURANCE_CATALOG, Interpreter
 
 from query_service import config
-from query_service.contracts import InternalStatus, ReasonCode, Status
+from query_service.contracts import InternalStatus, ReasonCode, SemanticEvidence, Status
 from query_service.ports import Interpretation, QueryIR
 
 STOP_REASON = {
@@ -37,12 +25,21 @@ def default_reference_month() -> str:
 
 
 def to_interpretation(result: SemanticResult) -> Interpretation:
-    """SemanticResult → Interpretation. RESOLVED만 진행, 나머지는 그대로 응답."""
-    if result.status == "RESOLVED":
+    evidence = SemanticEvidence(
+        semantic_rules=result.semantic_rules,
+        default_rules=result.default_rules,
+        constraint_rules=result.constraint_rules,
+        time_basis=result.time_basis,
+    )
+    if result.status == InternalStatus.RESOLVED:
         return Interpretation(
-            status=InternalStatus.RESOLVED,
-            query_ir=result.query_ir,
-            applied_rules=list(result.applied_rules),
+            status=InternalStatus.RESOLVED, query_ir=result.query_ir,
+            applied_rules=list(result.applied_rules), semantic=evidence,
+        )
+    if result.status == InternalStatus.RETRY:
+        return Interpretation(
+            status=InternalStatus.RETRY, attempted_ir=result.attempted_ir,
+            reason_code=ReasonCode.RETRY_SEMANTIC.value, message=result.reason,
         )
     message = result.clarification if result.status == "CLARIFY" else result.reason
     return Interpretation(
@@ -50,6 +47,7 @@ def to_interpretation(result: SemanticResult) -> Interpretation:
         reason_code=STOP_REASON[result.status].value,
         message=message,
         applied_rules=list(result.applied_rules),
+        semantic=evidence,
     )
 
 
@@ -61,7 +59,7 @@ class SemanticLayerInterpreter:
         interpreter: Interpreter,
         *,
         data_reference_month: str | None = None,
-        catalog_dir: Path = BUNDLED_CATALOG,
+        catalog_dir: Path = INSURANCE_CATALOG,
     ) -> None:
         self.interpreter = interpreter
         self.data_reference_month = data_reference_month or default_reference_month()
@@ -74,6 +72,7 @@ class SemanticLayerInterpreter:
         history: list[dict],
         previous_ir: QueryIR | None,
         feedback: list[str],
+        attempted_ir: QueryIR | None = None,
     ) -> Interpretation:
         if not target:
             return Interpretation(
@@ -81,14 +80,13 @@ class SemanticLayerInterpreter:
                 reason_code=ReasonCode.CLARIFY_NO_TARGET.value,
                 message="조사 대상(가명 ID)을 먼저 지정해 주세요.",
             )
-        # TODO(재해석): SemanticRequest에 feedback 필드가 없어(extra=forbid)
-        #   실패 사유를 아직 못 넘긴다. semantic_layer가 feedback(이전 실패 사유 코드 목록)을
-        #   받게 되면 여기서 넣는다.
         request = SemanticRequest(
             question=question,
             target_id=target,
             data_reference_month=self.data_reference_month,
             previous_ir=previous_ir,
+            attempted_ir=attempted_ir,
+            feedback=feedback,
         )
         result = resolve(request, self.interpreter, catalog_dir=self.catalog_dir)
         return to_interpretation(result)

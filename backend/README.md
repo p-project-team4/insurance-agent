@@ -11,7 +11,7 @@ cd backend
 python -m venv .venv                # Python 3.12 이상 (insurance_common·semantic_layer와 같음)
 source .venv/bin/activate          # Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install -e ../common            # 공용 계약 패키지 (insurance_common) 먼저
-pip install -e ../semantic_layer    # Query IR 모델·시맨틱 레이어 (Claude 쓰려면 "../semantic_layer[claude]")
+pip install -e ../semantic_layer    # 시맨틱 레이어 (Claude 쓰려면 "../semantic_layer[claude]")
 pip install -e ".[dev]"
 pytest                              # 평가셋 39문항 4상태 분기 + API 계약 테스트
 uvicorn query_service.api:app --reload --port 8000
@@ -71,13 +71,14 @@ START → guard ─(BLOCK)──────────────────
           └→ scope ─(ABSTAIN)─────────────────────────→ respond
                └→ clarify ─(CLARIFY)──────────────────→ respond
                     └→ interpret ─(CLARIFY/BLOCK/ABSTAIN)→ respond
+                         ├─(RETRY)→ retry
                          └─(RESOLVED: query_ir)→ engine(ir, scope)
                               ├─(CLARIFY/BLOCK/ABSTAIN)→ respond
                               ├─(RETRY: 실행 전 검사 실패)→ retry
                               └─(EXECUTED)→ validate_result ─(통과: ANSWER)→ respond
                                                  └─(실패)→ retry
-          retry ─(재해석 한도 안)→ interpret   (실패 사유 feedback + previous_ir)
-            └─(한도 초과)→ respond (ABSTAIN_PRECHECK_FAILED / ABSTAIN_RESULT_INVALID)
+          retry ─(재해석 한도 안)→ interpret   (feedback + attempted_ir + previous_ir)
+            └─(한도 초과)→ respond (ABSTAIN_SEMANTIC / ABSTAIN_PRECHECK_FAILED / ABSTAIN_RESULT_INVALID)
 ```
 
 판단 순서는 **차단 → 범위 → 모호성 → 해석 → 조회 → 결과 검증**이다. 차단이 먼저라서 "범위 밖 정보가 섞인 질문은 차단 우선"(S3-06) 규칙이 자연스럽게 지켜진다.
@@ -109,20 +110,28 @@ START → guard ─(BLOCK)──────────────────
 `SemanticLayerInterpreter`가 `semantic_layer.resolve(SemanticRequest, interpreter)`를 부르고 `SemanticResult`를 바꾼다.
 RESOLVED는 `query_ir`를 들고 engine으로, CLARIFY/BLOCK/ABSTAIN은 그대로 응답한다
 (사유 코드는 `CLARIFY_SEMANTIC`/`BLOCK_SEMANTIC`/`ABSTAIN_SEMANTIC`, target이 없으면 `CLARIFY_NO_TARGET`).
-`data_reference_month`는 데이터 마지막 월(`config.DATA_END`, 2020-06)이다.
+기본 어댑터는 보험 업무용 카탈로그를 사용한다. `data_reference_month`는 PoC 기준월(기본 2020-06)이다.
+Semantic RETRY와 Engine·결과 검증 실패는 턴당 최대 2회의 재시도를 공유한다.
+`previous_ir`는 같은 세션의 마지막 ANSWER를 보관한다. `attempted_ir`는 현재 턴의 직전 실패 IR이며, IR 생성 전 실패하면 비어 있다.
+`feedback`에는 이번 턴의 해석 오류 설명 또는 실행·검증 실패 코드가 누적된다. 다음 턴은 빈 feedback으로 시작한다.
+
+응답의 `evidence.semantic`은 해석기가 보고한 `semantic_rules`, Python이 적용한 `default_rules`와 검증한 `constraint_rules`, 기간의 해석 기준 `time_basis`를 담는다. 기존 `applied_rules`도 제공한다. Semantic CLARIFY의 문장은 `message`로 전달한다. 선택지 및 반복 질문 제어는 Backend 후속 계약이다.
 
 | 환경변수 | 값 |
 | --- | --- |
 | `QUERY_SERVICE_INTERPRETER` | `mock`(기본, LLM 호출 없음) 또는 `claude` |
 | `QUERY_SERVICE_CLAUDE_MODEL` | `claude`일 때 모델 ID (없으면 `ANTHROPIC_MODEL`). 키는 `ANTHROPIC_API_KEY` |
+| `QUERY_SERVICE_MOCK_DATA_ONLY` | 모의 데이터 전용 배포에서 `true`로 설정해야 Claude 호출 가능 |
+
+승인된 번들에서 자유로운 모의 질문, 같은 대상의 후속 질문 및 동적 재해석을 지원한다. 실제 개인정보·기관 원본 자료·물리 매핑을 포함한 환경에서는 Claude 모드를 사용하지 않는다.
 
 테스트는 가짜 interpreter를 넣으므로 API 키 없이 돈다 (`tests/test_semantic_adapter.py`).
 
 ### NL2SQL 엔진 연결 (`adapters/nl2sql.py`, 골격)
 
-`Nl2SqlEngineAdapter.run(ir, scope)`가 Query IR·Scope를 `nl2sql_core` 형식으로 다시 검증해 `compile_ir`를 부른다.
+`Nl2SqlEngineAdapter.run(ir, scope)`가 공용 `insurance_common.QueryIR`과 허용 범위로 `compile_ir`를 부른다.
 `CompileError`는 `EngineResult(status=RETRY/BLOCK/CLARIFY)`로 바꾸고, 성공하면 실행기(`executor(sql, params)`)를 불러 `EXECUTED`를 돌려준다.
-실행기는 아직 없다(TODO). `nl2sql_core`는 필수 의존성이 아니며, 테스트(`tests/test_nl2sql_adapter.py`)는 설치돼 있지 않으면 건너뛴다
+Agent에는 읽기 전용 실행기와 `run()`이 있다. 기본 Backend 엔진은 mock이며 실제 Engine 연결은 통합 리뷰 항목이다. `nl2sql_core`는 필수 의존성이 아니며, 테스트(`tests/test_nl2sql_adapter.py`)는 설치돼 있지 않으면 건너뛴다
 (`pip install -e ../agent` 또는 `PYTHONPATH=../agent/src`).
 
 바꿀 때는 같은 메서드를 가진 객체를 `Components`에 넣어 `QueryService(components)`로 만든다. 노드·API 코드는 고치지 않는다.

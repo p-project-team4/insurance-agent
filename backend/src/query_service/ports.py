@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 # EngineResult·EngineStatus는 공용 계약(insurance_common)에 있다. 여기서 다시 내보낸다.
+from insurance_common import QueryIR
 from insurance_common.contracts import (
     EmptyReason,
     EngineResult,
@@ -39,8 +40,7 @@ from insurance_common.contracts import (
     Status,
 )
 
-# Query IR은 시맨틱 레이어의 모델이 기준이다 (nl2sql_core.contracts.ir 은 그 사본).
-from semantic_layer.models import QueryIR
+from query_service.contracts import SemanticEvidence
 
 __all__ = [
     "ClarifyDetector",
@@ -96,17 +96,26 @@ class Interpretation:
     applied_rules: list[str] = field(default_factory=list)
     clarify_options: list[str] = field(default_factory=list)
 
+    attempted_ir: QueryIR | None = None
+    semantic: SemanticEvidence | None = None
+
     def __post_init__(self) -> None:
         # 문자열("RESOLVED", "CLARIFY" 등)로 받아도 enum으로 맞춘다
         status = self.status
         if not isinstance(status, InternalStatus | Status):
             status = (
-                InternalStatus.RESOLVED if status == InternalStatus.RESOLVED else Status(status)
+                InternalStatus(status) if status in (InternalStatus.RESOLVED, InternalStatus.RETRY)
+                else Status(status)
             )
             object.__setattr__(self, "status", status)
+        if self.attempted_ir is not None and self.status is not InternalStatus.RETRY:
+            raise ValueError("RETRY에만 attempted_ir를 넣을 수 있습니다.")
         if self.status is InternalStatus.RESOLVED:
             if self.query_ir is None:
                 raise ValueError("RESOLVED에는 query_ir가 필요합니다.")
+        elif self.status is InternalStatus.RETRY:
+            if self.query_ir is not None or not (self.message or "").strip():
+                raise ValueError("RETRY에는 실패 사유가 필요하고 실행할 query_ir는 없어야 합니다.")
         elif self.status not in INTERPRET_STOP_STATUSES:
             raise ValueError(f"해석 단계에서 쓸 수 없는 상태입니다: {self.status}")
         elif self.query_ir is not None:
@@ -143,7 +152,8 @@ class QueryInterpreter(Protocol):
     """질문을 Query IR로 해석한다 (시맨틱 레이어 자리).
 
     previous_ir 는 같은 세션에서 마지막으로 답한(ANSWER) 턴의 IR이다 (후속 질문 맥락, 없으면 None).
-    feedback 은 재해석 때 이전 시도의 실패 사유 코드 목록이다 (처음 시도면 빈 목록).
+    attempted_ir는 이번 턴의 직전 실패 IR이며, IR 생성에 실패하면 None이다.
+    feedback은 이번 턴에서 누적한 실패 사유다.
     """
 
     def interpret(
@@ -153,6 +163,7 @@ class QueryInterpreter(Protocol):
         history: list[dict],
         previous_ir: QueryIR | None,
         feedback: list[str],
+        attempted_ir: QueryIR | None = None,
     ) -> Interpretation: ...
 
 

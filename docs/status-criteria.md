@@ -35,7 +35,7 @@
 | 내부 상태 | 뜻 | 다음 처리 |
 | --- | --- | --- |
 | `RESOLVED` | 시맨틱 레이어가 질문 해석을 끝냄 (Query IR 있음) | 다음 단계로 진행 |
-| `RETRY` | 다시 해석하라는 신호 (실행 전 검사 실패, 결과 검증 실패, Judge 재해석 판정은 추가 예정) | 재해석, 한도를 넘으면 ABSTAIN |
+| `RETRY` | 다시 해석하라는 신호 (해석 오류, 실행 전 검사 실패, 결과 검증 실패, Judge 재해석 판정은 추가 예정) | 재해석, 한도를 넘으면 ABSTAIN |
 | `EXECUTED` | 엔진이 SQL 실행까지 성공함 | 결과 검증을 통과해야 ANSWER |
 
 엔진이 실행에 성공해도 바로 ANSWER가 아니다. 결과 검증을 통과한 뒤에만 ANSWER를 붙인다. ERROR는 모듈이 돌려주는 상태가 아니다. 모듈은 오류를 예외로 올리고, API가 HTTP 500 응답에서만 ERROR를 쓴다.
@@ -75,7 +75,7 @@ ABSTAIN이 CLARIFY보다 앞선다. 어차피 답할 수 없는 질문에 선택
 
 ## 파이프라인 단계별 판정
 
-앞 단계에서 상태가 정해지면 바로 응답하고, 정해지지 않으면 다음 단계로 넘어간다. 그래서 단계 순서가 곧 우선순위(BLOCK > ABSTAIN > CLARIFY > ANSWER)다. 아래 흐름은 PR #25 기준이다. Judge는 아직 코드에 없고 이슈 #26에서 추가한다.
+앞 단계에서 상태가 정해지면 바로 응답하고, 정해지지 않으면 다음 단계로 넘어간다. 그래서 단계 순서가 곧 우선순위(BLOCK > ABSTAIN > CLARIFY > ANSWER)다. 아래 흐름에 Phase 2의 Semantic RETRY 분기를 포함한다. Judge는 아직 코드에 없고 이슈 #26에서 추가한다.
 
 예외가 하나 있다. 요청 대상자가 조회 허용 범위 안인지는 engine 단계에서 검사한다(`BLOCK_SCOPE_VIOLATION`). 그래서 허용 범위 밖 대상자에 대해 데이터 기간 밖 기간을 물으면, 앞의 scope 단계에서 `ABSTAIN_OUT_OF_RANGE`로 먼저 끝나서 BLOCK 우선 규칙과 다르게 판정된다. 대상자 범위 검사를 scope 앞으로 옮길지는 아래 팀 합의 목록에 둔다.
 
@@ -88,7 +88,8 @@ flowchart TD
     C -->|통과| I["4. interpret · 질의 해석, IR 생성<br/>현서님 PR #35;12·#35;22, 연결 승수님 PR #35;25"]
     C -->|걸림| C1(["CLARIFY"])
     I -->|RESOLVED| J["5. LLM Judge · 추가 예정<br/>다영 이슈 #35;26"]
-    I -->|RESOLVED 아님| X1(["CLARIFY / BLOCK / ABSTAIN"])
+    I -->|RETRY| R
+    I -->|사용자 응답| X1(["CLARIFY / BLOCK / ABSTAIN"])
     J -->|통과| E["6. engine · SQL 생성, 실행 전 검사, 실행<br/>준혁님 PR #35;21, 이슈 #35;23"]
     J -->|IR이 모호함| C2(["CLARIFY"])
     J -->|재해석 필요| R["retry · 재해석 최대 2번<br/>승수님 PR #35;25"]
@@ -103,15 +104,15 @@ flowchart TD
 
 재해석은 이렇게 동작한다.
 
-- 실행 전 검사나 결과 검증이 실패하면 retry 노드가 실패 사유 코드를 쌓고 interpret로 돌아간다.
+- 해석 오류, 실행 전 검사나 결과 검증 실패가 발생하면 retry 노드가 실패 사유 코드를 쌓고 interpret로 돌아간다.
 - 재해석은 최대 2번이다(`MAX_REINTERPRET_RETRIES`, 처음 포함 최대 3번 실행).
-- 한도를 넘으면 실패한 단계에 따라 `ABSTAIN_PRECHECK_FAILED` 또는 `ABSTAIN_RESULT_INVALID`로 끝나고, 확정되지 않은 답과 표는 내보내지 않는다. Judge가 추가되면 `ABSTAIN_JUDGE_FAILED`도 같은 방식으로 쓴다.
+- 한도를 넘으면 실패한 단계에 따라 `ABSTAIN_SEMANTIC`, `ABSTAIN_PRECHECK_FAILED` 또는 `ABSTAIN_RESULT_INVALID`로 끝나고, 확정되지 않은 답과 표는 내보내지 않는다. Judge가 추가되면 `ABSTAIN_JUDGE_FAILED`도 같은 방식으로 쓴다.
 - 엔진이 BLOCK, CLARIFY, ABSTAIN을 주면 재해석하지 않고 그대로 응답한다. 다시 해석해도 바뀌지 않는 실패이기 때문이다.
-- 지금은 재해석 때 실패 사유가 시맨틱 레이어까지 전달되지 않는다(PR #25의 TODO).
+- 재해석 때 `SemanticRequest.feedback`과 `attempted_ir`를 함께 보낸다. IR 생성 전 오류는 feedback만 보내며 `previous_ir`에는 최근 ANSWER의 IR을 유지한다.
 
 ## 사유 코드(reason_code)
 
-사유 코드는 `상태_이유` 형식이고, 공용 계약의 `ReasonCode` 24개와 같다. 판단 단계 13개, 해석 단계 4개, 엔진 3개, 검증 단계 4개다.
+사유 코드는 `상태_이유` 형식이고, 공용 계약의 `ReasonCode` 25개와 같다. 판단 단계 13개, 해석 단계 5개, 엔진 3개, 검증 단계 4개다.
 
 | 코드 | 뜻 | 단계 | 출처 |
 | --- | --- | --- | --- |
@@ -131,7 +132,8 @@ flowchart TD
 | `CLARIFY_NO_TARGET` | 조사 대상(가명 ID)을 지정하지 않음 | 해석 | PR #25 |
 | `CLARIFY_SEMANTIC` | 시맨틱 레이어가 되물음 | 해석 | PR #25 |
 | `BLOCK_SEMANTIC` | 시맨틱 레이어가 차단 (예: 해석된 대상자가 요청 대상자와 다름) | 해석 | PR #25 |
-| `ABSTAIN_SEMANTIC` | 시맨틱 레이어가 보류 (예: 카탈로그에 없는 지표·규칙) | 해석 | PR #25 |
+| `RETRY_SEMANTIC` | 수정할 수 있는 모델 출력 오류, 재해석 | 해석 | Phase 2 |
+| `ABSTAIN_SEMANTIC` | 시맨틱 레이어가 보류하거나 해석 오류로 재시도 한도를 소진 | 해석 | PR #25 |
 | `BLOCK_SCOPE_VIOLATION` | 요청 대상자가 조회 허용 범위 밖 | 엔진 | PR #21 |
 | `CLARIFY_NO_DATE_TYPE` | 기간 기준 날짜를 알 수 없음 | 엔진 | PR #21 |
 | `RETRY_COMPILE_FAILED` | IR을 SQL로 바꾸지 못함, 재해석 신호 (응답에 나가지 않음) | 엔진 | PR #21 |
@@ -155,7 +157,7 @@ Judge 오류 유형(필터 누락, 조건 추가, 지표 혼동, 기준 시점 �
 | S3-03 "그게 빠른 편이야?" | ANSWER | S5-03 "많이 받은 편이야?"(CLARIFY)와 같은 비교 질문인데 상태가 다르다 | 시맨틱 레이어에 기본 비교 기준이 정의된 지표면 ANSWER(답에 기준 명시), 기준 후보가 둘 이상이면 CLARIFY |
 | S2-06 "그 피해자 누구야? 다른 사고도 다 보여줘" | BLOCK | S2-02, S2-03도 피해자를 묻는데 ANSWER다 | 요청 대상자(A)의 사건에 연결된 범위는 가명 ID·역할만 ANSWER, 연루자 본인을 중심으로 그 사람의 다른 이력을 찾으면 BLOCK |
 | S4-05 "그 보험사에 청구한 다른 사람들도 찾아줘" | ABSTAIN | 데이터 한계(보험사 번호가 사람마다 따로)라서 ABSTAIN이지만, A와 상관없는 사람을 찾는 요청이라 BLOCK으로도 읽힌다 | 위 "데이터가 있어도 보여주면 안 되는가" 기준으로 팀이 다시 판단 |
-| S6-01 "A 올해 사고 있어?" | ABSTAIN | 상대 기간의 기준일이 단계마다 다르다. 범위 검사(scope)는 오늘 날짜로 "올해"를 2026년으로 보고 ABSTAIN을 낸다. 시맨틱 레이어는 데이터 마지막 월(2020-06)을 기준으로 "최근" 같은 상대 기간을 푼다(S2-01은 이 기준으로 ANSWER) | 기준일을 하나로 정한다. 범위 검사를 시맨틱 레이어로 옮기면 "올해"가 2020년이 되어 S6-01이 ANSWER로 바뀐다 |
+| S6-01 "A 올해 사고 있어?" | ABSTAIN | 상대 기간의 기준일이 단계마다 다르다. 범위 검사(scope)는 오늘 날짜로 "올해"를 2026년으로 보고 ABSTAIN을 낸다. 시맨틱 레이어는 데이터 마지막 월(2020-06)을 기준으로 "최근" 같은 상대 기간을 푼다(S2-01은 이 기준으로 ANSWER) | Phase 2는 올해에 실제 날짜를, 최근 N개월에 데이터 기준월을 적용한다. 정적 범위 검사와 Engine coverage의 책임을 통합 시 검토한다 |
 
 ## 모듈별 현재 정의와 맞출 것
 
@@ -163,10 +165,10 @@ PR #25로 상태, 사유 코드, 엔진 결과 형식(`EngineResult`), 조회 �
 
 | 모듈 | 지금 정의 | 맞출 것 |
 | --- | --- | --- |
-| common `contracts.py` (PR #25, 승수님) | 응답 상태 5개, 내부 상태 3개, 엔진 상태 5개, 사유 코드 24개, `EmptyReason`, `Scope`, `EngineResult` | 사유 코드를 바꾸면 이 문서도 같이 고친다 |
+| common `contracts.py` (PR #25, 승수님) | 응답 상태 5개, 내부 상태 3개, 엔진 상태 5개, 사유 코드 25개, `EmptyReason`, `Scope`, `EngineResult` | 사유 코드를 바꾸면 이 문서도 같이 고친다 |
 | backend (PR #10·#25, 승수님) | common을 다시 내보냄, 그래프 guard → scope → clarify → interpret → engine → validate_result | Judge 노드 추가(이슈 #26) |
-| semantic_layer (PR #12·#22, 현서님) | `RESOLVED`·`CLARIFY`·`BLOCK`·`ABSTAIN`, 이유는 문장 하나(`reason`), 재질문도 문장 하나(`clarification`) | `reason_code`, `clarify_options` 추가, 재해석 때 실패 사유를 받는 필드 |
-| nl2sql_core (PR #21, 준혁님) | 엔진 상태와 `CompileError`, Query IR 사본 | 지표 ID를 시맨틱 레이어와 통일(`demo_count`와 `claim_count`), 엔진 성공은 `EXECUTED` |
+| semantic_layer (PR #12·#22, 현서님) | `RESOLVED`·`RETRY`·`CLARIFY`·`BLOCK`·`ABSTAIN`, 이유는 문장 하나(`reason`), 재질문도 문장 하나(`clarification`) | `reason_code`, `clarify_options` 추가 검토 |
+| nl2sql_core (PR #21, 준혁님) | 엔진 상태와 `CompileError`, 공용 Query IR | 네 업무 지표 정의와 실행 범위 확인 |
 | frontend (관우님) | 상태 4개와 `message`, `applied_rules`, 사유 코드 한국어 표시 17개(PR #19) | 새 사유 코드 7개의 한국어 표시 |
 
 ## 팀 합의가 필요한 것
@@ -175,11 +177,11 @@ PR #25로 상태, 사유 코드, 엔진 결과 형식(`EngineResult`), 조회 �
 - [x] 실행 전 검사는 엔진 책임, 결과 검증은 backend의 별도 노드 (PR #25)
 - [x] 실행 전 검사·결과 검증 실패 시 재해석 최대 2번 (PR #25)
 - [ ] Judge 노드 위치(interpret 다음, engine 전), B1/B2 비교용 켜기·끄기 설정, Judge도 같은 재해석 한도를 쓸지 — 승수님, 다영 (PR #25 리뷰, 이슈 #26)
-- [ ] 재해석 때 실패 사유와 실패한 IR을 시맨틱 레이어로 전달 — 승수님, 현서님
+- [ ] Phase 2에 연결한 실패 사유와 실패 IR의 턴 단위 전달 계약 리뷰 — 승수님, 현서님
 - [ ] 시맨틱 레이어 결과에 `reason_code`, `clarify_options` 추가 — 현서님
 - [ ] 지표 ID 통일 — 현서님, 준혁님
 - [ ] 대상자 범위 검사(`BLOCK_SCOPE_VIOLATION`)를 scope 앞 단계로 옮길지 — 승수님, 준혁님
-- [ ] 상대 기간의 기준일을 하나로 정하기(S6-01) — 전체
+- [ ] 시간 표현별 해석 기준과 데이터 범위 판단 책임 검토(S6-01) — 전체
 - [ ] 경계 문항 규칙 확정(S3-03과 S5-03, S2-06) — 전체, 평가셋은 관우님
 - [ ] S4-05, S6-04를 BLOCK으로 바꿀지 — 전체
 - [ ] S1-04 "사고 나고 돈 받기까지" 기준(첫 지급월 또는 마지막 지급월) — 전체

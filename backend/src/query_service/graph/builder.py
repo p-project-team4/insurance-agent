@@ -44,7 +44,9 @@ def build_graph(
     g.add_conditional_edges("guard", route_after("scope"), ["respond", "scope"])
     g.add_conditional_edges("scope", route_after("clarify"), ["respond", "clarify"])
     g.add_conditional_edges("clarify", route_after("interpret"), ["respond", "interpret"])
-    g.add_conditional_edges("interpret", route_after("engine"), ["respond", "engine"])
+    g.add_conditional_edges(
+        "interpret", route_after_check("engine"), ["respond", "retry", "engine"]
+    )
     g.add_conditional_edges(
         "engine", route_after_check("validate_result"), ["respond", "retry", "validate_result"]
     )
