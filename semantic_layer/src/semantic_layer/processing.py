@@ -186,6 +186,8 @@ def normalize(
     intent: InterpretedIntent,
     catalog: LogicalCatalog,
     today: date,
+    *,
+    legacy_demo_period: bool = False,
 ) -> SemanticResult:
     previous = request.previous_ir
     expr = intent.time_expression
@@ -249,13 +251,28 @@ def normalize(
         for r in catalog.rules.values()
         if isinstance(r, ConstraintRule) and applies(r, state)
     ]
-    # Catalog IDs are mandatory for every bundle. Other capabilities follow active declarations.
+    # Check catalog IDs for every bundle. Check period compatibility after the metric combination.
     for handler, check in CONSTRAINT_HANDLERS.items():
-        if handler == "metric_dimension_compatibility" and invalid_dimension:
-            return SemanticResult(
-                status="CLARIFY",
-                clarification="지정한 기간 기준을 사용할 수 없습니다. 다른 기준으로 조회할까요?",
-            )
+        if handler == "metric_dimension_compatibility" and state.dimension is not None:
+            missing_dimension = state.dimension not in catalog.dimensions
+            # Keep the bundled demo's shared IR date types and recognize known unsupported bases.
+            if missing_dimension and not (legacy_demo_period and not invalid_dimension):
+                if state.dimension not in (
+                    "claim_report_month",
+                    "contract_start_month",
+                ):
+                    return SemanticResult(
+                        status="RETRY",
+                        reason=f"카탈로그에 없는 기간 기준입니다: {state.dimension!r}. "
+                        "원래 조건이 미지원이면 명확화하거나 보류하세요.",
+                        attempted_ir=ir,
+                    )
+                invalid_dimension = True
+            if invalid_dimension:
+                return SemanticResult(
+                    status="CLARIFY",
+                    clarification="지정한 기간 기준을 사용할 수 없습니다. 다른 기준으로 조회할까요?",
+                )
         ids = [r.id for r in constraints if r.params.check == handler]
         if ids or handler == "supported_catalog_ids":
             if failure := check(state):

@@ -82,6 +82,7 @@ def test_incomplete_result(stop):
     assert result.status == "ABSTAIN"
 
 
+@pytest.mark.usefixtures("claude_sdk")
 def test_unbundled_prompt_never_sent():
     client = Mock()
     with pytest.raises(ValueError):
@@ -91,6 +92,7 @@ def test_unbundled_prompt_never_sent():
     client.messages.create.assert_not_called()
 
 
+@pytest.mark.usefixtures("claude_sdk")
 def test_identical_catalog_copy_never_sent(tmp_path):
     catalog_dir = copytree(BUNDLED_CATALOG, tmp_path / "catalog")
     assert build_prompt(load_catalog(catalog_dir)) == build_prompt(load_catalog())
@@ -101,6 +103,7 @@ def test_identical_catalog_copy_never_sent(tmp_path):
     client.messages.create.assert_not_called()
 
 
+@pytest.mark.usefixtures("claude_sdk")
 def test_modified_bundled_prompt_never_sent():
     client = Mock()
     interpret = claude_interpreter("test-model", mock_data_only=True, client=client)

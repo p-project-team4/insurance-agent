@@ -179,3 +179,17 @@ def test_synthetic_explicit_period_keeps_shared_ir_date_type():
         start="2020-06", end="2020-06", date_type="accident_month"
     )
     assert result.default_rules == []
+
+
+def test_unregistered_shared_period_id_in_custom_catalog_retries(tmp_path):
+    for path in BUNDLED_CATALOG.glob("*.yaml"):
+        (tmp_path / path.name).write_bytes(path.read_bytes())
+    intent = InterpretedIntent(
+        status="RESOLVED",
+        metrics=["demo_count"],
+        time_expression={"kind": "month", "month": "2020-06"},
+        time_dimension="accident_month",
+    )
+    result = resolve(SAMPLE, Mock(return_value=intent), catalog_dir=tmp_path)
+    assert result.status == "RETRY" and "accident_month" in result.reason
+    assert result.query_ir is None

@@ -22,7 +22,7 @@ INSURANCE_CATALOG = BUNDLED_CATALOG.with_name("insurance_catalog")
 _TARGET_MENTION = re.compile(
     r"(?<![\w.-])(?:(?P<suffix_id>[0-9]+)\s*번\s*(?:조사\s*)?대상자?"
     r"|(?:조사\s*대상자?|대상자?|가명\s*ID)(?:\s*(?:ID|번호))?"
-    r"\s*[:#]?\s*(?P<prefix_id>[0-9]+)(?![0-9_.-]|,[0-9]|\s*(?:년|개월|월|일|건|[천만억]?원))"
+    r"\s*[:#]?\s*(?P<prefix_id>[0-9]+)(?![0-9_-]|[.,][0-9]|\s*(?:년|개월|월|일|건|[천만억]?원))"
     r"(?:\s*번)?)",
     re.IGNORECASE,
 )
@@ -161,4 +161,10 @@ def resolve(
             applied_rules=intent.applied_rules,
             semantic_rules=intent.applied_rules,
         )
-    return normalize(request, intent, catalog, today or date.today())
+    return normalize(
+        request,
+        intent,
+        catalog,
+        today or date.today(),
+        legacy_demo_period=catalog_dir == BUNDLED_CATALOG,
+    )

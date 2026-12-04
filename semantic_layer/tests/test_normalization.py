@@ -90,6 +90,7 @@ def test_injected_reference_and_explicit_dimension():
         ({}, "CLARIFY"),
         ({"time_dimension": "claim_report_month"}, "CLARIFY"),
         ({"time_dimension": "contract_start_month"}, "CLARIFY"),
+        ({"time_dimension": "bad_time_dimension"}, "RETRY"),
         ({"metrics": [], "dimensions": ["accident_month"]}, "ABSTAIN"),
         ({"metrics": ["claim_count", "paid_amount_sum"]}, "ABSTAIN"),
         (
@@ -196,6 +197,9 @@ def test_insurance_target_format_checked_before_interpretation():
     [
         ("조사 대상자 00101의 청구 건수는?", "선택한 조사 대상의 청구 건수는?"),
         ("가명 ID: 101의 청구 건수는?", "선택한 조사 대상의 청구 건수는?"),
+        ("대상자 101.", "선택한 조사 대상."),
+        ("대상자 102.5", "대상자 102.5"),
+        ("대상자 102-1", "대상자 102-1"),
         (
             "대상자 2019년 사고번호 102번 청구의 지급액 102만원은?",
             "대상자 2019년 사고번호 102번 청구의 지급액 102만원은?",
@@ -220,6 +224,7 @@ def test_only_labeled_target_ids_are_normalized(question, expected):
     [
         ("조사 대상을 바꿔 줘.", "CLARIFY"),
         ("대상자 101과 대상자 102의 청구 건수는?", "BLOCK"),
+        ("대상자 102.", "BLOCK"),
     ],
 )
 def test_unsafe_or_unspecified_target_changes_stop_before_interpreter(question, status):
