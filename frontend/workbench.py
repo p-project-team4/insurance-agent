@@ -16,6 +16,8 @@ STATUS_KO = {"ANSWER": "답변", "CLARIFY": "재질문", "BLOCK": "차단", "ABS
 _STATUS_COLOR = {"ANSWER": "green", "CLARIFY": "orange", "BLOCK": "red", "ABSTAIN": "gray", "ERROR": "red"}
 _STATE_STYLE = {
     "통과": ":green[**✓ 통과**]",
+    "통과(추정)": ":green[✓ 통과] :gray[(추정)]",
+    "확인 필요": ":orange[**! 확인 필요**]",
     "재질문": ":orange[**? 재질문**]",
     "차단": ":red[**✕ 차단**]",
     "보류": ":gray[**‖ 보류**]",
@@ -56,14 +58,21 @@ def render_request_bar(target: str, messages: list[dict], report_count: int, is_
 
 
 def render_pipeline(resp: dict) -> None:
-    """처리 과정: 요청 이해 → 데이터 조회 → 답변 검증 중 어디까지 갔는지."""
+    """처리 과정: 요청 이해 → 데이터 조회 → 답변 검증. 응답에 근거가 있는 단계만 확정해서 보여준다."""
+    stages = pipeline_stages(resp)
     st.markdown("**처리 과정**")
-    for col, stage in zip(st.columns(len(STAGES)), pipeline_stages(resp)):
+    for col, stage in zip(st.columns(len(STAGES)), stages):
         with col:
             st.caption(stage["name"])
             st.markdown(_STATE_STYLE.get(stage["state"], stage["state"]))
+    states = {s["state"] for s in stages}
     if resp.get("status") == "ERROR":
         st.caption("응답을 받지 못해 백엔드가 어느 단계까지 처리했는지 알 수 없습니다.")
+    elif states == {"확인 불가"}:
+        st.caption(f"처리 결과는 {STATUS_KO.get(resp.get('status'), resp.get('status'))}이지만, "
+                   "응답에 사유 코드가 없어 어느 단계에서 멈췄는지는 확인되지 않습니다.")
+    elif "통과(추정)" in states:
+        st.caption("(추정): 그 단계의 근거(해석 결과·실행 SQL·검증 항목)가 응답에 없어 최종 처리 상태로 미루어 본 것입니다.")
 
 
 def render_ir_summary(ir) -> None:

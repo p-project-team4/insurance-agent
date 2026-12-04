@@ -114,29 +114,71 @@ def link_rows(table: dict) -> list[dict]:
 
 STAGES = ["요청 이해", "데이터 조회", "답변 검증"]
 _STOP_LABEL = {"CLARIFY": "재질문", "BLOCK": "차단", "ABSTAIN": "보류"}
-# 사유 코드로 어느 단계에서 멈췄는지 정한다. 목록에 없으면 1단계(요청 이해)에서 멈춘 것으로 본다.
-_STOP_AT_QUERY = {"BLOCK_SCOPE_VIOLATION", "CLARIFY_NO_DATE_TYPE", "ABSTAIN_PRECHECK_FAILED"}
-_STOP_AT_CHECK = {"ABSTAIN_RESULT_INVALID"}
+
+# 사유 코드 → 멈춘 단계 (common/ ReasonCode 기준). 목록에 없거나 사유가 없으면 멈춘 단계를 단정하지 않는다.
+_STOP_AT = {
+    0: {  # 요청 이해: 판단(guard·scope·clarify)·해석(시맨틱 레이어)·Judge
+        "BLOCK_PII", "BLOCK_PERSON_TARGETING", "BLOCK_CREDIT_INFO", "BLOCK_WRITE_REQUEST",
+        "BLOCK_PROMPT_INJECTION", "BLOCK_SQL_FRAGMENT", "ABSTAIN_JUDGMENT", "ABSTAIN_UNSUPPORTED_ITEM",
+        "ABSTAIN_CROSS_PERSON", "ABSTAIN_OUT_OF_RANGE", "CLARIFY_UNDEFINED_ROLE", "CLARIFY_SAME_ACCIDENT",
+        "CLARIFY_NO_BASELINE", "CLARIFY_NO_TARGET", "CLARIFY_SEMANTIC", "BLOCK_SEMANTIC", "ABSTAIN_SEMANTIC",
+        "CLARIFY_AMBIGUOUS_IR", "ABSTAIN_JUDGE_FAILED",
+    },
+    1: {"BLOCK_SCOPE_VIOLATION", "CLARIFY_NO_DATE_TYPE", "ABSTAIN_PRECHECK_FAILED"},  # 데이터 조회
+    2: {"ABSTAIN_RESULT_INVALID"},  # 답변 검증
+}
+
+PASSED = "통과"            # 응답에 그 단계의 근거가 있음
+INFERRED = "통과(추정)"    # 최종 처리 상태로 미루어 본 것. 그 단계의 근거는 응답에 없음
+UNKNOWN = "확인 불가"
+NEEDS_CHECK = "확인 필요"  # 검증 항목 중 통과가 아닌 것이 있음
+NOT_RUN = "진행 안 함"
+
+
+def _stop_stage(code: str | None) -> int | None:
+    for stage, codes in _STOP_AT.items():
+        if code in codes:
+            return stage
+    return None
+
+
+def _stage_evidence(resp: dict, stage: int) -> str | None:
+    """그 단계를 통과했다는 근거가 응답에 있으면 PASSED/NEEDS_CHECK, 없으면 None."""
+    ev = resp.get("evidence") or {}
+    if stage == 0:
+        return PASSED if ev.get("query_ir") else None          # 해석 결과(Query IR)가 있음
+    if stage == 1:
+        return PASSED if ev.get("sql") or ev.get("row_count") is not None else None  # 실행 SQL·행 수가 있음
+    checks = ev.get("validation") or []
+    if not checks:
+        return None
+    return PASSED if all(c.get("result") == "통과" for c in checks) else NEEDS_CHECK
 
 
 def pipeline_stages(resp: dict) -> list[dict]:
-    """[{"name": "요청 이해", "state": "통과" | "재질문" | "차단" | "보류" | "확인 불가" | "진행 안 함"}, ...]
+    """[{"name": 단계, "state": 통과 | 통과(추정) | 확인 필요 | 재질문 | 차단 | 보류 | 진행 안 함 | 확인 불가}, ...]
 
-    오류(연결 실패, 응답을 읽지 못함 등)는 백엔드가 어디까지 처리했는지 알 수 없으므로
-    세 단계 모두 "확인 불가"로 둔다. 처리가 없었다는 뜻으로 읽히지 않게 하기 위해서다.
+    응답이 근거를 담고 있을 때만 단계를 확정한다.
+    - ANSWER: 단계마다 근거(query_ir, sql·행 수, 검증 항목)가 있으면 통과, 없으면 통과(추정)
+    - CLARIFY·BLOCK·ABSTAIN: 사유 코드로 멈춘 단계를 알 수 있을 때만 표시. 모르면 모든 단계 확인 불가
+    - ERROR(연결 실패·응답 손실 등): 어디까지 처리됐는지 알 수 없으므로 모든 단계 확인 불가
     """
     status = resp.get("status")
     if status == "ANSWER":
-        return [{"name": n, "state": "통과"} for n in STAGES]
-    if status == "ERROR" or status not in _STOP_LABEL:
-        return [{"name": n, "state": "확인 불가"} for n in STAGES]
-    code = resp.get("reason_code") or ""
-    stop = 2 if code in _STOP_AT_CHECK else 1 if code in _STOP_AT_QUERY else 0
-    label = _STOP_LABEL[status]
-    return [
-        {"name": n, "state": "통과" if i < stop else label if i == stop else "진행 안 함"}
-        for i, n in enumerate(STAGES)
-    ]
+        return [{"name": n, "state": _stage_evidence(resp, i) or INFERRED} for i, n in enumerate(STAGES)]
+    stop = _stop_stage(resp.get("reason_code")) if status in _STOP_LABEL else None
+    if stop is None:
+        return [{"name": n, "state": UNKNOWN} for n in STAGES]
+    out = []
+    for i, n in enumerate(STAGES):
+        if i < stop:
+            state = _stage_evidence(resp, i) or INFERRED
+        elif i == stop:
+            state = _STOP_LABEL[status]
+        else:
+            state = NOT_RUN
+        out.append({"name": n, "state": state})
+    return out
 
 
 # ---------------- 해석 결과 (Query IR을 사람이 읽는 말로) ----------------

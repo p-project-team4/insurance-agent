@@ -12,8 +12,22 @@ def states(resp):
     return [s["state"] for s in pipeline_stages(resp)]
 
 
-def test_answer_passes_all_stages():
-    assert states({"status": "ANSWER"}) == ["통과", "통과", "통과"]
+FULL_EVIDENCE = {"query_ir": {"subject": "A"}, "sql": "SELECT 1", "row_count": 3,
+                 "validation": [{"check": "합계 일치", "result": "통과"}]}
+
+
+def test_answer_with_evidence_passes_all():
+    assert states({"status": "ANSWER", "evidence": FULL_EVIDENCE}) == ["통과", "통과", "통과"]
+
+
+def test_answer_without_evidence_is_inferred_not_proven():
+    # 백엔드 mock처럼 해석·조회·검증 근거가 없는 ANSWER는 '통과'로 단정하지 않는다
+    assert states({"status": "ANSWER", "evidence": {}}) == ["통과(추정)"] * 3
+
+
+def test_answer_with_failed_check_needs_check():
+    ev = dict(FULL_EVIDENCE, validation=[{"check": "합계 일치", "result": "통과"}, {"check": "중복", "result": "확인 필요"}])
+    assert states({"status": "ANSWER", "evidence": ev})[2] == "확인 필요"
 
 
 def test_block_at_request_understanding():
@@ -26,17 +40,35 @@ def test_clarify_and_abstain_at_first_stage():
 
 
 def test_stop_at_query_stage():
-    assert states({"status": "BLOCK", "reason_code": "BLOCK_SCOPE_VIOLATION"}) == ["통과", "차단", "진행 안 함"]
-    assert states({"status": "CLARIFY", "reason_code": "CLARIFY_NO_DATE_TYPE"}) == ["통과", "재질문", "진행 안 함"]
+    assert states({"status": "BLOCK", "reason_code": "BLOCK_SCOPE_VIOLATION"}) == ["통과(추정)", "차단", "진행 안 함"]
+    r = {"status": "CLARIFY", "reason_code": "CLARIFY_NO_DATE_TYPE", "evidence": {"query_ir": {"subject": "A"}}}
+    assert states(r) == ["통과", "재질문", "진행 안 함"]
 
 
 def test_stop_at_check_stage():
-    assert states({"status": "ABSTAIN", "reason_code": "ABSTAIN_RESULT_INVALID"}) == ["통과", "통과", "보류"]
+    r = {"status": "ABSTAIN", "reason_code": "ABSTAIN_RESULT_INVALID", "evidence": {"sql": "SELECT 1"}}
+    assert states(r) == ["통과(추정)", "통과", "보류"]
+
+
+def test_missing_or_unknown_reason_is_not_assumed():
+    assert states({"status": "BLOCK"}) == ["확인 불가"] * 3
+    assert states({"status": "ABSTAIN", "reason_code": "SOMETHING_NEW"}) == ["확인 불가"] * 3
 
 
 def test_error_stages_unknown():
     # 연결 실패·응답 손실은 어디까지 처리됐는지 모름 → 1단계에서 멈췄다고 단정하지 않는다
-    assert states({"status": "ERROR"}) == ["확인 불가", "확인 불가", "확인 불가"]
+    assert states({"status": "ERROR"}) == ["확인 불가"] * 3
+
+
+def test_mock_stopped_answers_have_reason_codes():
+    from client import normalize
+    from mock_data import ALL_QUESTIONS, mock_answer
+    for qs in ALL_QUESTIONS.values():
+        for q in qs:
+            r = normalize(mock_answer(q, "A"))
+            if r["status"] != "ANSWER":
+                assert r["reason_code"], q
+                assert "확인 불가" not in states(r), q
 
 
 def test_ir_summary_shows_time_basis_and_grouping():
