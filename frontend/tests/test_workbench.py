@@ -34,8 +34,9 @@ def test_stop_at_check_stage():
     assert states({"status": "ABSTAIN", "reason_code": "ABSTAIN_RESULT_INVALID"}) == ["통과", "통과", "보류"]
 
 
-def test_error_first_stage():
-    assert states({"status": "ERROR"})[0] == "오류"
+def test_error_stages_unknown():
+    # 연결 실패·응답 손실은 어디까지 처리됐는지 모름 → 1단계에서 멈췄다고 단정하지 않는다
+    assert states({"status": "ERROR"}) == ["확인 불가", "확인 불가", "확인 불가"]
 
 
 def test_ir_summary_shows_time_basis_and_grouping():

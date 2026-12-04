@@ -12,16 +12,21 @@ from __future__ import annotations
 
 import re
 
-_MONTH_VALUE = re.compile(r"^\d{6}$")  # "YYYYMM"
+_MONTH_VALUE = re.compile(r"^\d{4}(0[1-9]|1[0-2])$")  # "YYYYMM" (월 01~12)
+
+
+def is_month(value) -> bool:
+    """날짜는 "YYYYMM" 글자로 온다(결과 표 형식 약속). 정수 202401 같은 금액은 월이 아니다."""
+    return isinstance(value, str) and bool(_MONTH_VALUE.match(value))
 
 
 def month_column(table: dict | None) -> int | None:
-    """값이 모두 "YYYYMM"인 첫 번째 열의 번호. 없으면 None."""
+    """빈 값을 뺀 값이 모두 "YYYYMM" 글자인 첫 번째 열의 번호. 없으면 None."""
     if not table or not table.get("rows"):
         return None
     for i, _ in enumerate(table["columns"]):
         values = [r[i] for r in table["rows"] if i < len(r) and r[i] is not None]
-        if values and all(_MONTH_VALUE.match(str(v)) for v in values):
+        if values and all(is_month(v) for v in values):
             return i
     return None
 
@@ -35,7 +40,8 @@ def has_timeline(resp: dict) -> bool:
     col = month_column(table)
     if col is None:
         return False
-    return len({str(r[col]) for r in table["rows"]}) >= 2
+    months = {r[col] for r in table["rows"] if col < len(r) and is_month(r[col])}
+    return len(months) >= 2  # 빈 월은 세지 않는다
 
 
 def has_links(resp: dict) -> bool:
@@ -59,8 +65,7 @@ def result_views(resp: dict) -> list[str]:
 
 
 def fmt_month(value) -> str:
-    s = str(value)
-    return f"{s[:4]}.{s[4:]}" if _MONTH_VALUE.match(s) else s
+    return f"{value[:4]}.{value[4:]}" if is_month(value) else ("-" if value is None else str(value))
 
 
 def fmt_value(value) -> str:
@@ -83,12 +88,14 @@ def timeline_legend(table: dict) -> str:
 
 
 def timeline_events(table: dict) -> list[dict]:
-    """타임라인 점 하나당 {"month": "2024.04", "text": "대인 · 1,200"}. 달 순서로 정렬."""
+    """타임라인 점 하나당 {"month": "2024.04", "text": "대인 · 1,200"}. 달 순서로 정렬.
+    월이 빈 행은 타임라인에 찍지 않는다 (표 탭에는 그대로 있다)."""
     col = month_column(table)
     if col is None:
         return []
     events = []
-    for row in sorted(table["rows"], key=lambda r: str(r[col])):
+    dated = [r for r in table["rows"] if col < len(r) and is_month(r[col])]
+    for row in sorted(dated, key=lambda r: r[col]):
         text = " · ".join(fmt_value(v) for i, v in enumerate(row) if i != col)
         events.append({"month": fmt_month(row[col]), "text": text})
     return events
@@ -106,22 +113,26 @@ def link_rows(table: dict) -> list[dict]:
 # ---------------- 처리 과정 (발표 자료의 3단계 파이프라인) ----------------
 
 STAGES = ["요청 이해", "데이터 조회", "답변 검증"]
-_STOP_LABEL = {"CLARIFY": "재질문", "BLOCK": "차단", "ABSTAIN": "보류", "ERROR": "오류"}
+_STOP_LABEL = {"CLARIFY": "재질문", "BLOCK": "차단", "ABSTAIN": "보류"}
 # 사유 코드로 어느 단계에서 멈췄는지 정한다. 목록에 없으면 1단계(요청 이해)에서 멈춘 것으로 본다.
 _STOP_AT_QUERY = {"BLOCK_SCOPE_VIOLATION", "CLARIFY_NO_DATE_TYPE", "ABSTAIN_PRECHECK_FAILED"}
 _STOP_AT_CHECK = {"ABSTAIN_RESULT_INVALID"}
 
 
 def pipeline_stages(resp: dict) -> list[dict]:
-    """[{"name": "요청 이해", "state": "통과" | "재질문" | "차단" | "보류" | "오류" | "진행 안 함"}, ...]"""
+    """[{"name": "요청 이해", "state": "통과" | "재질문" | "차단" | "보류" | "확인 불가" | "진행 안 함"}, ...]
+
+    오류(연결 실패, 응답을 읽지 못함 등)는 백엔드가 어디까지 처리했는지 알 수 없으므로
+    세 단계 모두 "확인 불가"로 둔다. 처리가 없었다는 뜻으로 읽히지 않게 하기 위해서다.
+    """
     status = resp.get("status")
     if status == "ANSWER":
         return [{"name": n, "state": "통과"} for n in STAGES]
+    if status == "ERROR" or status not in _STOP_LABEL:
+        return [{"name": n, "state": "확인 불가"} for n in STAGES]
     code = resp.get("reason_code") or ""
     stop = 2 if code in _STOP_AT_CHECK else 1 if code in _STOP_AT_QUERY else 0
-    if status == "ERROR":
-        stop = 0
-    label = _STOP_LABEL.get(status, status or "-")
+    label = _STOP_LABEL[status]
     return [
         {"name": n, "state": "통과" if i < stop else label if i == stop else "진행 안 함"}
         for i, n in enumerate(STAGES)

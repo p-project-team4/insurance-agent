@@ -90,3 +90,25 @@ def test_mock_s2_gets_links():
 def test_new_reason_codes():
     assert reason_label("BLOCK_SCOPE_VIOLATION").startswith("요청 대상자 조회 권한 범위 밖")
     assert reason_label("CLARIFY_NO_DATE_TYPE").startswith("기간 기준 날짜")
+
+
+# ---------- CodeRabbit 리뷰 반영 ----------
+
+def test_integer_amount_is_not_month():
+    t = {"columns": ["지급액(천원)", "지급월"], "rows": [[202401, "202405"], [202402, "202404"]]}
+    from views import month_column
+    assert month_column(t) == 1                                 # 정수 금액 열이 아니라 지급월 열
+    assert [e["month"] for e in timeline_events(t)] == ["2024.04", "2024.05"]
+
+
+def test_empty_month_not_counted():
+    t = {"columns": ["지급월", "지급액"], "rows": [["202404", 100], [None, 200]]}
+    assert not has_timeline(resp(t, ["payment_month"]))        # 유효한 달은 하나뿐
+    t2 = {"columns": ["지급월", "지급액"], "rows": [["202404", 100], [None, 200], ["202405", 50]]}
+    assert has_timeline(resp(t2, ["payment_month"]))
+    assert [e["month"] for e in timeline_events(t2)] == ["2024.04", "2024.05"]   # 빈 월 행은 찍지 않음
+
+
+def test_invalid_month_value_rejected():
+    t = {"columns": ["월", "건수"], "rows": [["202413", 1], ["202400", 2]]}
+    assert not has_timeline(resp(t, ["accident_month"]))

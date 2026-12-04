@@ -19,7 +19,7 @@ _STATE_STYLE = {
     "재질문": ":orange[**? 재질문**]",
     "차단": ":red[**✕ 차단**]",
     "보류": ":gray[**‖ 보류**]",
-    "오류": ":red[**! 오류**]",
+    "확인 불가": ":gray[**확인 불가**]",
     "진행 안 함": ":gray[진행 안 함]",
 }
 
@@ -62,6 +62,8 @@ def render_pipeline(resp: dict) -> None:
         with col:
             st.caption(stage["name"])
             st.markdown(_STATE_STYLE.get(stage["state"], stage["state"]))
+    if resp.get("status") == "ERROR":
+        st.caption("응답을 받지 못해 백엔드가 어느 단계까지 처리했는지 알 수 없습니다.")
 
 
 def render_ir_summary(ir) -> None:
