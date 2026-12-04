@@ -1,6 +1,7 @@
 """사유 코드(reason_code) 한국어 설명.
 
-기준: docs/status-criteria.md '사유 코드' 표 (PR #10 mock 규칙 13개 + 검증 단계 제안 4개).
+기준: common/ 공용 계약의 ReasonCode (docs/status-criteria.md 13개 + 해석·엔진 6개 + 검증 단계 제안 4개).
+내부 신호(RETRY_COMPILE_FAILED 등)는 응답으로 오지 않아 넣지 않는다.
 목록에 없는 코드가 오면 코드만 그대로 보여준다.
 """
 
@@ -20,6 +21,14 @@ REASON_LABELS = {
     "CLARIFY_UNDEFINED_ROLE": "데이터에 없는 역할 구분",
     "CLARIFY_SAME_ACCIDENT": "데이터로 판정할 수 없는 묶음 기준",
     "CLARIFY_NO_BASELINE": "비교 기준 없음",
+    # 해석 단계 (시맨틱 레이어)
+    "CLARIFY_NO_TARGET": "조사 대상이 지정되지 않음",
+    "CLARIFY_SEMANTIC": "질문 해석에 추가 정보 필요",
+    "BLOCK_SEMANTIC": "질문 해석 단계에서 허용되지 않는 요청",
+    "ABSTAIN_SEMANTIC": "질문 해석 단계에서 답을 확정할 수 없음",
+    # 엔진
+    "BLOCK_SCOPE_VIOLATION": "요청 대상자 조회 권한 범위 밖",
+    "CLARIFY_NO_DATE_TYPE": "기간 기준 날짜(사고월·지급월 등)가 정해지지 않음",
     # 검증 단계용 (제안)
     "CLARIFY_AMBIGUOUS_IR": "질문과 다르게 해석될 수 있음",
     "ABSTAIN_JUDGE_FAILED": "해석 검증 재시도 한도 초과",

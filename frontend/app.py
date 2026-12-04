@@ -5,6 +5,7 @@
 """
 
 import json
+from datetime import datetime
 
 import pandas as pd
 import streamlit as st
@@ -12,6 +13,8 @@ import streamlit as st
 from client import API_URL, QUESTION_MAX_LEN, ask, new_session_id
 from mock_data import example_questions, is_valid_target
 from reason_codes import reason_label
+from views import link_rows, result_views, timeline_events, timeline_legend
+from workbench import render_history, render_ir_summary, render_pipeline, render_request_bar
 from ui_extras import (clear_report, init_report_state, render_add_to_report,
                        render_next_questions, render_report_panel)
 
@@ -37,6 +40,7 @@ def reset():
     st.session_state.selected = None  # 근거 패널에 보여줄 응답 번호
     st.session_state.pending = None  # 버튼으로 들어온 질문
     clear_report()  # 회신 보고서 초안도 새 조사와 함께 비움
+    st.session_state.pop("request_no", None)  # 요청 번호도 새 조사와 함께 비움
 
 
 if "session_id" not in st.session_state:
@@ -59,11 +63,16 @@ def asked_until(idx: int) -> list[str]:
     return [m["text"] for m in st.session_state.messages[: idx + 1] if m["role"] == "user"]
 
 
+def select_answer(idx: int):
+    """조회 이력에서 고른 답변을 근거 탭에 보여준다."""
+    st.session_state.selected = idx
+
+
 def send(question: str):
     st.session_state.messages.append({"role": "user", "text": question})
     with st.spinner("조회 중..."):
         resp = ask(st.session_state.session_id, question, st.session_state.target)
-    st.session_state.messages.append({"role": "assistant", "resp": resp})
+    st.session_state.messages.append({"role": "assistant", "resp": resp, "at": datetime.now().strftime("%H:%M:%S")})
     st.session_state.selected = len(st.session_state.messages) - 1
 
 
@@ -142,7 +151,51 @@ def render_table(table: dict | None):
     except Exception as e:  # 예상 못 한 표 형식이어도 대화 전체가 멈추지 않게
         st.warning(f"결과 표를 그리지 못했습니다: {e}")
         return
-    st.dataframe(df, hide_index=True, width="stretch")
+    # 금액·건수 같은 숫자 열은 천 단위 쉼표 (오른쪽 정렬은 기본). "YYYYMM" 같은 글자 열은 그대로
+    number_cols = {
+        c: st.column_config.NumberColumn(format="localized")
+        for c in df.columns
+        if pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c])
+    }
+    st.dataframe(df, hide_index=True, width="stretch", column_config=number_cols)
+
+
+def render_timeline(table: dict):
+    """달 순서로 점을 찍는다. 한 줄에 4개씩, 열 이름은 위에 한 번만."""
+    events = timeline_events(table)
+    st.caption(timeline_legend(table))
+    per_row = min(4, max(1, len(events)))
+    for start in range(0, len(events), per_row):
+        for col, ev in zip(st.columns(per_row), events[start:start + per_row]):
+            with col:
+                st.markdown(f"**● {ev['month']}**")
+                st.write(ev["text"])
+
+
+def render_links(table: dict):
+    """연루자(가명 ID)마다 카드 하나. 가명 ID와 역할만 보여준다."""
+    for card in link_rows(table):
+        with st.container(border=True):
+            st.markdown(f"**{card['title']}**")
+            st.caption("  ·  ".join(f"{k}: {v}" for k, v in card["items"]))
+
+
+def render_results(resp: dict):
+    """결과 탭: 표는 항상, 타임라인·연결 표는 결과가 맞을 때만 (views.py 기준)."""
+    views = result_views(resp)
+    if not views:
+        return
+    if len(views) == 1:
+        render_table(resp["table"])
+        return
+    for tab, name in zip(st.tabs(views), views):
+        with tab:
+            if name == "표":
+                render_table(resp["table"])
+            elif name == "타임라인":
+                render_timeline(resp["table"])
+            else:
+                render_links(resp["table"])
 
 
 def render_assistant(idx: int, resp: dict, is_last: bool):
@@ -164,7 +217,7 @@ def render_assistant(idx: int, resp: dict, is_last: bool):
         st.caption(f"사유: {reason}")
     if resp["answer"]:
         st.write(resp["answer"])
-    render_table(resp["table"])
+    render_results(resp)
 
     if status == "CLARIFY" and is_last:
         cols = st.columns(len(resp["clarify_options"]) or 1)
@@ -181,6 +234,8 @@ def render_assistant(idx: int, resp: dict, is_last: bool):
 def render_evidence(resp: dict):
     ev = resp["evidence"]
     st.markdown(status_badge(resp["status"]))
+    render_pipeline(resp)
+    render_ir_summary(ev["query_ir"])
 
     if ev["applied_rules"]:
         st.markdown("**적용한 기준**")
@@ -212,12 +267,7 @@ def render_evidence(resp: dict):
 
 
 # ---------------- 본문 ----------------
-st.title("🔎 자동차보험 조사 지원")
-st.caption("요청 대상자에 대해 자연어로 질문하면, 조회 결과와 그 근거를 함께 보여줍니다.")
-if not API_URL:
-    st.info("지금은 mock 응답입니다. 화면의 숫자는 모두 예시 값입니다.", icon="ℹ️")
-
-top_bar = st.container()  # 요약 바: 질문 처리 후 채움
+top_bar = st.container()  # 요청 건 바: 질문 처리 후 채움
 chat_col, ev_col = st.columns([3, 2], gap="large")
 
 question = st.chat_input("질문을 입력하세요 (예: A 최근 사고 몇 건이야?)", disabled=not target_ok,
@@ -227,12 +277,9 @@ if st.session_state.pending:
 if question:
     send(question)
 
-last = next((m["resp"] for m in reversed(st.session_state.messages) if m["role"] == "assistant"), None)
-c1, c2, c3, c4 = top_bar.columns(4)
-c1.metric("요청 대상자", st.session_state.target or "-")
-c2.metric("질문 수", sum(m["role"] == "user" for m in st.session_state.messages))
-c3.metric("마지막 처리", STATUS_STYLE[last["status"]][0] if last else "-")
-c4.metric("차단·보류", sum(m["role"] == "assistant" and m["resp"]["status"] in ("BLOCK", "ABSTAIN") for m in st.session_state.messages))
+with top_bar:
+    render_request_bar(st.session_state.target, st.session_state.messages,
+                       len(st.session_state.get("report_items", [])), is_mock=not API_URL)
 
 
 with chat_col:
@@ -254,15 +301,18 @@ with chat_col:
                                           on_pick=pick_question, key=str(i), disabled=not target_ok)
 
 with ev_col:
-    st.subheader("근거")
-    sel = st.session_state.selected
-    if sel is None:
-        st.caption("답변을 받으면 여기에 적용 기준, 조회 범위, 검증 결과가 표시됩니다.")
-    else:
-        render_evidence(st.session_state.messages[sel]["resp"])
-
-    st.divider()
-    render_report_panel(st.session_state.target, st.session_state.session_id)
+    n_report = len(st.session_state.get("report_items", []))
+    tab_ev, tab_report, tab_log = st.tabs(["근거", f"회신 보고서 ({n_report})", "조회 이력"])
+    with tab_ev:
+        sel = st.session_state.selected
+        if sel is None:
+            st.caption("답변을 받으면 여기에 처리 과정, 해석 결과, 적용 기준, 조회 범위, 검증 결과가 표시됩니다.")
+        else:
+            render_evidence(st.session_state.messages[sel]["resp"])
+    with tab_report:
+        render_report_panel(st.session_state.target, st.session_state.session_id)
+    with tab_log:
+        render_history(st.session_state.messages, on_select=select_answer)
 
 # 버튼(예시 질문, 재질문 선택지)으로 들어온 질문은 다음 실행에서 처리
 if st.session_state.pending:
