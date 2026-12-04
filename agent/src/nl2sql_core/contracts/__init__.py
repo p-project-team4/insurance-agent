@@ -1,8 +1,26 @@
-"""공동 계약: Query IR, 상태 코드, 실행기 반환 형식 (모두 초안, 팀 합의 전)."""
+"""공동 계약. 상태·결과·권한 범위는 공용 패키지(insurance_common)에서 그대로 가져온다.
+
+Query IR(ir.py)만 이 패키지에 사본이 있다 (공용 패키지에 없음, 합의 전).
+"""
+
+from insurance_common import (
+    EmptyReason,
+    EngineResult,
+    EngineStatus,
+    ReasonCode,
+    Scope,
+    Status,
+)
 
 from nl2sql_core.contracts.ir import Period, QueryIR
-from nl2sql_core.contracts.result import EngineResult
-from nl2sql_core.contracts.scope import Scope
-from nl2sql_core.contracts.status import EmptyReason, Status
 
-__all__ = ["EmptyReason", "EngineResult", "Period", "QueryIR", "Scope", "Status"]
+__all__ = [
+    "EmptyReason",
+    "EngineResult",
+    "EngineStatus",
+    "Period",
+    "QueryIR",
+    "ReasonCode",
+    "Scope",
+    "Status",
+]

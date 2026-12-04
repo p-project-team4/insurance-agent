@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from nl2sql_core.contracts import Status
+from nl2sql_core.contracts import EngineStatus
 
 BLOCK_SCOPE_VIOLATION = "BLOCK_SCOPE_VIOLATION"
 CLARIFY_NO_DATE_TYPE = "CLARIFY_NO_DATE_TYPE"
@@ -12,7 +12,7 @@ RETRY_COMPILE_FAILED = "RETRY_COMPILE_FAILED"
 class CompileError(Exception):
     """메시지에 IR 값(대상 번호 등)을 넣지 않는다. 지표·차원 ID 이름은 괜찮다."""
 
-    def __init__(self, status: Status, reason_code: str, message: str) -> None:
+    def __init__(self, status: EngineStatus, reason_code: str, message: str) -> None:
         super().__init__(message)
         self.status = status
         self.reason_code = reason_code
@@ -20,19 +20,23 @@ class CompileError(Exception):
 
 
 # 엔진 입구(run)에서 정하는 사유 코드
-ABSTAIN_PRECHECK_FAILED = "ABSTAIN_PRECHECK_FAILED"
+# RETRY_PRECHECK_FAILED 는 공용 ReasonCode 에 아직 없다 (추가 요청 예정). 값이 같아야 한다.
+RETRY_PRECHECK_FAILED = "RETRY_PRECHECK_FAILED"
 ABSTAIN_OUT_OF_RANGE = "ABSTAIN_OUT_OF_RANGE"
-RETRY_TIMEOUT = "RETRY_TIMEOUT"
+ENGINE_TIMEOUT = "ENGINE_TIMEOUT"
 ENGINE_DB_UNAVAILABLE = "ENGINE_DB_UNAVAILABLE"
 ENGINE_DB_ERROR = "ENGINE_DB_ERROR"
 
 
 class ExecutionTimeout(Exception):
-    """실행기가 시간 제한(statement_timeout)에 걸렸을 때 던진다. run 이 RETRY 로 바꾼다."""
+    """실행기가 시간 제한(statement_timeout)에 걸렸을 때 던진다.
+
+    run 이 EngineError(ENGINE_TIMEOUT)로 바꿔 올린다.
+    """
 
 
 class EngineError(Exception):
-    """DB 접속 실패 같은 실행 환경 오류. 서버 오류(ERROR)로 다룬다.
+    """DB 접속 실패 같은 실행 환경 오류. 서버 오류로 다룬다 (상태가 아니라 예외).
 
     원래 예외의 메시지(SQL·값이 들어 있을 수 있음)는 넣지 않는다.
     """

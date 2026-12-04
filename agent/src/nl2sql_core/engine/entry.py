@@ -2,21 +2,24 @@
 
 순서: 컴파일 -> 실행 전 검사 -> 데이터 기간 확인 -> 실행 -> 상태 판정.
 엔진은 스스로 다시 시도하지 않고 상태와 사유 코드만 돌려준다 (D10).
-DB 접속 실패 같은 환경 오류만 EngineError 로 던진다.
+DB 접속 실패·시간 초과 같은 환경 오류만 EngineError 로 던진다.
+성공은 EXECUTED 이고 ANSWER 는 backend 가 결과 검증 뒤에 붙인다.
+실행 전 검사 실패는 RETRY (재해석 신호). total·total_column 은 비워 둔다.
 """
 
 from __future__ import annotations
 
 import time
 
-from nl2sql_core.contracts import EmptyReason, EngineResult, QueryIR, Scope, Status
+from nl2sql_core.contracts import EmptyReason, EngineResult, EngineStatus, QueryIR, Scope
 from nl2sql_core.engine.catalog import ACCD, PMNT, PMNTDTL
 from nl2sql_core.engine.compiler import CompiledQuery, compile_ir
 from nl2sql_core.engine.errors import (
     ABSTAIN_OUT_OF_RANGE,
-    ABSTAIN_PRECHECK_FAILED,
-    RETRY_TIMEOUT,
+    ENGINE_TIMEOUT,
+    RETRY_PRECHECK_FAILED,
     CompileError,
+    EngineError,
     ExecutionTimeout,
 )
 from nl2sql_core.engine.executor import Executor, PostgresExecutor
@@ -47,7 +50,7 @@ def _range_source(ir: QueryIR, q: CompiledQuery) -> tuple[str, str] | None:
     return None
 
 
-def _result(status: Status, reason: str | None, message: str | None, **kw) -> EngineResult:
+def _result(status: EngineStatus, reason: str | None, message: str | None, **kw) -> EngineResult:
     return EngineResult(status=status, reason_code=reason, message=message, **kw)
 
 
@@ -68,8 +71,8 @@ def run(ir: QueryIR, scope: Scope, *, executor: Executor | None = None) -> Engin
     ok, validation = precheck(q, scope)
     if not ok:
         return _result(
-            Status.ABSTAIN,
-            ABSTAIN_PRECHECK_FAILED,
+            EngineStatus.RETRY,
+            RETRY_PRECHECK_FAILED,
             "실행 전 검사를 통과하지 못해 조회하지 않았습니다.",
             validation=validation,
             applied_rules=rules,
@@ -85,7 +88,7 @@ def run(ir: QueryIR, scope: Scope, *, executor: Executor | None = None) -> Engin
         req = (ir.period.start.replace("-", ""), ir.period.end.replace("-", ""))
         if span is None or req[1] < span[0] or req[0] > span[1]:
             return _result(
-                Status.ABSTAIN,
+                EngineStatus.ABSTAIN,
                 ABSTAIN_OUT_OF_RANGE,
                 "요청한 기간에 해당하는 데이터가 없어 답을 확정할 수 없습니다.",
                 empty_reason=EmptyReason.NO_DATA_IN_RANGE,
@@ -100,14 +103,7 @@ def run(ir: QueryIR, scope: Scope, *, executor: Executor | None = None) -> Engin
     try:
         out = ex.execute(q.sql, q.params)
     except ExecutionTimeout:
-        return _result(
-            Status.RETRY,
-            RETRY_TIMEOUT,
-            "조회 시간이 제한을 넘었습니다.",
-            validation=validation,
-            applied_rules=rules,
-            **base,
-        )
+        raise EngineError(ENGINE_TIMEOUT, "조회 시간이 제한을 넘었습니다.") from None
     elapsed = (time.perf_counter() - t0) * 1000
 
     rows = [list(r) for r in out.rows]
@@ -121,12 +117,12 @@ def run(ir: QueryIR, scope: Scope, *, executor: Executor | None = None) -> Engin
         rules.append(EMPTY_RULE)
 
     return _result(
-        Status.ANSWER,
+        EngineStatus.EXECUTED,
         None,
         None,
         columns=list(out.columns) or list(q.columns),
         rows=rows,
-        row_count=len(rows) if rows else 0,
+        row_count=len(rows),
         truncated=out.truncated,
         empty_reason=empty,
         validation=validation,

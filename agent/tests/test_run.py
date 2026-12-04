@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import insurance_common
 import pytest
 
-from nl2sql_core.contracts import EmptyReason, Period, QueryIR, Scope, Status
+from nl2sql_core.contracts import EmptyReason, EngineStatus, Period, QueryIR, Scope
 from nl2sql_core.engine import EngineError, QueryOutput, run
 from nl2sql_core.engine import entry as run_module
 from nl2sql_core.engine.errors import ExecutionTimeout
@@ -39,34 +40,34 @@ def ir(**kw) -> QueryIR:
 
 def test_1_compile_error_becomes_result():
     r = run(ir(subject="1"), SCOPE, executor=FakeExecutor())
-    assert (r.status, r.reason_code) == (Status.BLOCK, "BLOCK_SCOPE_VIOLATION")
+    assert (r.status, r.reason_code) == (EngineStatus.BLOCK, "BLOCK_SCOPE_VIOLATION")
     assert r.message and "1" not in r.message
     r = run(ir(period=None), SCOPE, executor=FakeExecutor())
-    assert (r.status, r.reason_code) == (Status.CLARIFY, "CLARIFY_NO_DATE_TYPE")
+    assert (r.status, r.reason_code) == (EngineStatus.CLARIFY, "CLARIFY_NO_DATE_TYPE")
     r = run(ir(metrics=["nope"]), SCOPE, executor=FakeExecutor())
-    assert (r.status, r.reason_code) == (Status.RETRY, "RETRY_COMPILE_FAILED")
+    assert (r.status, r.reason_code) == (EngineStatus.RETRY, "RETRY_COMPILE_FAILED")
 
 
-def test_2_precheck_failure_abstains_without_executing(monkeypatch):
+def test_2_precheck_failure_retries_without_executing(monkeypatch):
     bad = [{"check": "x", "result": "실패"}]
     monkeypatch.setattr(run_module, "precheck", lambda q, s: (False, bad))
     ex = FakeExecutor()
     r = run(ir(), SCOPE, executor=ex)
-    assert (r.status, r.reason_code) == (Status.ABSTAIN, "ABSTAIN_PRECHECK_FAILED")
+    assert (r.status, r.reason_code) == (EngineStatus.RETRY, "RETRY_PRECHECK_FAILED")
     assert r.validation == bad and ex.executed == 0
 
 
 def test_3_out_of_range_abstains_without_executing():
     ex = FakeExecutor(span=("202101", "202112"))
     r = run(ir(), SCOPE, executor=ex)
-    assert (r.status, r.reason_code) == (Status.ABSTAIN, "ABSTAIN_OUT_OF_RANGE")
+    assert (r.status, r.reason_code) == (EngineStatus.ABSTAIN, "ABSTAIN_OUT_OF_RANGE")
     assert r.empty_reason == EmptyReason.NO_DATA_IN_RANGE
     assert ex.executed == 0 and r.rows == []
 
 
 def test_3_partial_overlap_runs_and_adds_rule():
     r = run(ir(), SCOPE, executor=FakeExecutor(span=("201906", "202006")))
-    assert r.status == Status.ANSWER
+    assert r.status == EngineStatus.EXECUTED
     assert "요청 기간 중 데이터가 있는 구간만 집계" in r.applied_rules
     full = run(ir(), SCOPE, executor=FakeExecutor())
     assert "요청 기간 중 데이터가 있는 구간만 집계" not in full.applied_rules
@@ -77,22 +78,24 @@ def test_3_no_data_at_all_abstains():
     assert r.reason_code == "ABSTAIN_OUT_OF_RANGE"
 
 
-def test_4_timeout_retries():
-    r = run(ir(), SCOPE, executor=FakeExecutor(error=ExecutionTimeout("x")))
-    assert (r.status, r.reason_code) == (Status.RETRY, "RETRY_TIMEOUT")
+def test_4_timeout_raises_engine_error():
+    with pytest.raises(EngineError) as e:
+        run(ir(), SCOPE, executor=FakeExecutor(error=ExecutionTimeout("x")))
+    assert e.value.reason_code == "ENGINE_TIMEOUT"
+    assert "x" not in e.value.message
 
 
 def test_5_zero_rows_is_no_match_answer():
     ex = FakeExecutor(QueryOutput(["accident_month", "claim_count"], []))
     r = run(ir(group_by=["accident_month"]), SCOPE, executor=ex)
-    assert r.status == Status.ANSWER and r.empty_reason == EmptyReason.NO_MATCH
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason == EmptyReason.NO_MATCH
     assert r.row_count == 0 and r.rows == []
 
 
 @pytest.mark.parametrize("row", [(0,), (None,)])
 def test_5_aggregate_all_zero_or_null_is_no_match(row):
     r = run(ir(), SCOPE, executor=FakeExecutor(QueryOutput(["claim_count"], [row])))
-    assert r.status == Status.ANSWER and r.empty_reason == EmptyReason.NO_MATCH
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason == EmptyReason.NO_MATCH
     assert r.rows == [[0]]
     assert "조건에 맞는 행이 없어 0으로 표시" in r.applied_rules
 
@@ -105,7 +108,7 @@ def test_5_nonzero_aggregate_is_not_empty():
 def test_6_truncated_passed_through():
     ex = FakeExecutor(QueryOutput(["accident_month", "claim_count"], [("201901", 1)], True))
     r = run(ir(group_by=["accident_month"]), SCOPE, executor=ex)
-    assert r.status == Status.ANSWER and r.truncated and r.row_count == 1
+    assert r.status == EngineStatus.EXECUTED and r.truncated and r.row_count == 1
 
 
 def test_7_engine_error_propagates():
@@ -115,10 +118,17 @@ def test_7_engine_error_propagates():
     assert e.value.reason_code == "ENGINE_DB_UNAVAILABLE"
 
 
+def test_result_is_shared_engine_result_and_executed():
+    r = run(ir(), SCOPE, executor=FakeExecutor())
+    assert isinstance(r, insurance_common.EngineResult)
+    assert r.status is insurance_common.EngineStatus.EXECUTED
+    assert r.row_count == 1 and r.total is None and r.total_column is None
+
+
 def test_normal_answer_fields_and_determinism():
     r1 = run(ir(), SCOPE, executor=FakeExecutor())
     r2 = run(ir(), SCOPE, executor=FakeExecutor())
-    assert r1.status == Status.ANSWER
+    assert r1.status == EngineStatus.EXECUTED
     assert r1.columns == ["claim_count"] and r1.rows == [[3]] and r1.row_count == 1
     assert r1.sql and isinstance(r1.params, list) and r1.query_ir == ir().model_dump()
     assert r1.scope == {"대상": "9000101"} and r1.answer == ""

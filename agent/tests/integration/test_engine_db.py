@@ -13,7 +13,7 @@ import psycopg
 import pytest
 from scenarios import write_scenario_csvs
 
-from nl2sql_core.contracts import EmptyReason, Period, QueryIR, Scope, Status
+from nl2sql_core.contracts import EmptyReason, EngineStatus, Period, QueryIR, Scope
 from nl2sql_core.data.ddl import apply_ddl
 from nl2sql_core.data.preprocess import preprocess
 from nl2sql_core.data.schema import TABLES
@@ -92,7 +92,7 @@ def make_ir(subject, metrics, role="insured", date_type="accident_month", start=
 def test_normal_answer_matches_hand_calculation(ex):
     # 사례 1(9000101): 지급액 100+200+300+400 = 1000
     r = run(make_ir(9000101, ["paid_amount_sum"]), SCOPE, executor=ex)
-    assert r.status == Status.ANSWER and r.empty_reason is None
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason is None
     assert r.columns == ["paid_amount_sum"] and r.rows == [[1000]] and r.row_count == 1
     assert r.scope == {"대상": "9000101"} and r.elapsed_ms is not None
     assert {v["result"] for v in r.validation} == {"통과"}
@@ -117,21 +117,21 @@ def test_no_match_zero_rows(ex):
         SCOPE,
         executor=ex,
     )  # fmt: skip
-    assert r.status == Status.ANSWER and r.empty_reason == EmptyReason.NO_MATCH
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason == EmptyReason.NO_MATCH
     assert r.rows == [] and r.row_count == 0
 
 
 def test_no_match_aggregate_null_becomes_zero(ex):
     # 사례 5: 9000503 은 피보험자로는 사고가 없다 -> 지급 합계 NULL -> 0
     r = run(make_ir(9000503, ["paid_amount_sum"]), SCOPE, executor=ex)
-    assert r.status == Status.ANSWER and r.empty_reason == EmptyReason.NO_MATCH
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason == EmptyReason.NO_MATCH
     assert r.rows == [[0]]
     assert "조건에 맞는 행이 없어 0으로 표시" in r.applied_rules
 
 
 def test_out_of_range_abstains(ex):
     r = run(make_ir(9000101, ["claim_count"], start="2030-01", end="2030-12"), SCOPE, executor=ex)
-    assert (r.status, r.reason_code) == (Status.ABSTAIN, "ABSTAIN_OUT_OF_RANGE")
+    assert (r.status, r.reason_code) == (EngineStatus.ABSTAIN, "ABSTAIN_OUT_OF_RANGE")
     assert r.empty_reason == EmptyReason.NO_DATA_IN_RANGE and r.rows == []
     r = run(
         make_ir(9000101, ["paid_amount_sum"], date_type="payment_month", start="2030-01",
@@ -144,22 +144,22 @@ def test_out_of_range_abstains(ex):
 
 def test_partial_range_runs_with_rule(ex):
     r = run(make_ir(9000101, ["claim_count"], start="2000-01", end="2020-06"), SCOPE, executor=ex)
-    assert r.status == Status.ANSWER and r.rows == [[1]]
+    assert r.status == EngineStatus.EXECUTED and r.rows == [[1]]
     assert "요청 기간 중 데이터가 있는 구간만 집계" in r.applied_rules
 
 
 def test_scope_violation_blocks(ex):
     r = run(make_ir(9000101, ["claim_count"]), Scope(allowed_join_sns=frozenset({1})), executor=ex)
-    assert (r.status, r.reason_code) == (Status.BLOCK, "BLOCK_SCOPE_VIOLATION")
+    assert (r.status, r.reason_code) == (EngineStatus.BLOCK, "BLOCK_SCOPE_VIOLATION")
     assert r.rows == [] and r.sql is None
 
 
 def test_missing_period_clarifies(ex):
     r = run(make_ir(9000101, ["claim_count"], period=False), SCOPE, executor=ex)
-    assert (r.status, r.reason_code) == (Status.CLARIFY, "CLARIFY_NO_DATE_TYPE")
+    assert (r.status, r.reason_code) == (EngineStatus.CLARIFY, "CLARIFY_NO_DATE_TYPE")
 
 
-def test_timeout_retries(db_settings, schema):
+def test_timeout_raises_engine_error(db_settings, schema):
     class SlowExecutor(PostgresExecutor):
         def execute(self, sql, params):  # 테스트에서만: 느린 쿼리로 바꿔 시간 제한을 건다
             return super().execute("SELECT pg_sleep(5)", [])
@@ -167,9 +167,9 @@ def test_timeout_retries(db_settings, schema):
     slow = SlowExecutor(
         _connector(db_settings, "READONLY", schema), timeout_seconds=0.3, max_rows=100
     )
-    r = run(make_ir(9000101, ["claim_count"]), SCOPE, executor=slow)
-    assert (r.status, r.reason_code) == (Status.RETRY, "RETRY_TIMEOUT")
-    assert r.sql and r.rows == []
+    with pytest.raises(EngineError) as e:
+        run(make_ir(9000101, ["claim_count"]), SCOPE, executor=slow)
+    assert e.value.reason_code == "ENGINE_TIMEOUT"
     with pytest.raises(ExecutionTimeout):
         PostgresExecutor.execute(slow, "SELECT pg_sleep(5)", [])
 
@@ -182,7 +182,7 @@ def test_row_limit_truncates(db_settings, schema):
     r = run(
         make_ir(9000701, ["accident_count"], group_by=["accident_month"]), SCOPE, executor=small
     )
-    assert r.status == Status.ANSWER and r.truncated and r.row_count == 2
+    assert r.status == EngineStatus.EXECUTED and r.truncated and r.row_count == 2
     assert r.rows == [["201807", 1], ["201810", 1]]
     # 정확히 상한만큼이면 truncated 아님
     r = run(make_ir(9000701, ["accident_count"], group_by=["accident_month"],

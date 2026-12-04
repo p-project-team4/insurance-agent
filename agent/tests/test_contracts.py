@@ -1,55 +1,55 @@
-"""공동 계약 초안(contracts)의 형식 검사. DB 없이 돈다."""
+"""공동 계약 사용 검사. 상태·결과·범위는 공용 패키지(insurance_common)와 같은 객체여야 한다."""
 
 from __future__ import annotations
 
+import insurance_common
 import pytest
 from pydantic import ValidationError
 
-from nl2sql_core.contracts import (
-    EmptyReason,
-    EngineResult,
-    Period,
-    QueryIR,
-    Scope,
-    Status,
-)
-
-# backend/src/query_service/ports.py 의 EngineResult 필드 (합의 전 초안과 맞추기 위한 목록)
-BACKEND_ENGINE_RESULT_FIELDS = {
-    "answer",
-    "columns",
-    "rows",
-    "sql",
-    "query_ir",
-    "applied_rules",
-    "scope",
-    "validation",
-    "empty_reason",
-}
+from nl2sql_core import contracts
+from nl2sql_core.contracts import Period, QueryIR
 
 
-def test_status_values():
-    assert {s.value for s in Status} == {"ANSWER", "CLARIFY", "BLOCK", "ABSTAIN", "RETRY"}
+def test_shared_names_are_the_common_objects():
+    for name in ("Status", "EngineStatus", "EmptyReason", "EngineResult", "Scope", "ReasonCode"):
+        assert getattr(contracts, name) is getattr(insurance_common, name)
 
 
-def test_empty_reason_values_match_backend():
-    assert {e.name: e.value for e in EmptyReason} == {
-        "NO_DATA_IN_RANGE": "NO_DATA_IN_RANGE",
-        "NO_MATCH": "NO_MATCH",
+def test_engine_status_values():
+    assert {s.value for s in contracts.EngineStatus} == {
+        "EXECUTED",
+        "RETRY",
+        "CLARIFY",
+        "BLOCK",
+        "ABSTAIN",
     }
 
 
-def test_engine_result_has_all_backend_fields():
-    assert BACKEND_ENGINE_RESULT_FIELDS <= set(EngineResult.model_fields)
+def test_empty_reason_values():
+    assert {e.value for e in contracts.EmptyReason} == {"NO_DATA_IN_RANGE", "NO_MATCH"}
 
 
-def test_engine_result_defaults():
-    r = EngineResult(status=Status.ANSWER)
-    assert r.answer == ""
-    assert r.columns == [] and r.rows == [] and r.params == []
-    assert r.row_count == 0 and r.truncated is False
-    assert r.reason_code is None and r.empty_reason is None and r.sql is None
-    assert r.elapsed_ms is None
+def test_engine_result_defaults_to_executed():
+    r = contracts.EngineResult()
+    assert r.status is contracts.EngineStatus.EXECUTED
+    assert r.answer == "" and r.row_count is None and r.total is None
+    with pytest.raises(ValidationError):
+        contracts.EngineResult(status="ANSWER")
+
+
+def test_engine_reason_codes_match_shared_values():
+    from nl2sql_core.engine import errors
+
+    shared = {c.value for c in contracts.ReasonCode}
+    for code in (
+        errors.BLOCK_SCOPE_VIOLATION,
+        errors.CLARIFY_NO_DATE_TYPE,
+        errors.RETRY_COMPILE_FAILED,
+        errors.ABSTAIN_OUT_OF_RANGE,
+    ):
+        assert code in shared
+    # 공용 ReasonCode 에 추가 요청 예정인 코드
+    assert errors.RETRY_PRECHECK_FAILED == "RETRY_PRECHECK_FAILED"
 
 
 def test_query_ir_fields_and_defaults():
@@ -85,6 +85,8 @@ def test_period_validation():
 
 
 def test_scope_must_not_be_empty():
+    from nl2sql_core.contracts import Scope
+
     assert Scope(allowed_join_sns=frozenset({1})).allowed_join_sns == frozenset({1})
     with pytest.raises(ValidationError):
         Scope(allowed_join_sns=frozenset())
