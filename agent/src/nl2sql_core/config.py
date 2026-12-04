@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     postgres_port: int = Field(default=5432, ge=1, le=65535)
     postgres_db: str = "nl2sql"
     postgres_admin_user: str = "nl2sql_admin"
-    postgres_admin_password: SecretStr
+    postgres_admin_password: SecretStr | None = None  # DDL·적재할 때만 필요
     postgres_readonly_user: str = "nl2sql_reader"
     postgres_readonly_password: SecretStr
 
@@ -49,7 +49,17 @@ class Settings(BaseSettings):
     llm_model: str | None = None
     llm_api_key: SecretStr | None = None
 
-    @field_validator("postgres_admin_password", "postgres_readonly_password")
+    @field_validator("postgres_admin_password", mode="before")
+    @classmethod
+    def _admin_empty_to_none(cls, value: object) -> object:
+        # 관리자 비밀번호는 선택값이다. 빈 값은 '설정 안 함'으로 본다.
+        if isinstance(value, str) and not value:
+            return None
+        if isinstance(value, SecretStr) and not value.get_secret_value():
+            return None
+        return value
+
+    @field_validator("postgres_readonly_password")
     @classmethod
     def _password_not_empty(cls, value: SecretStr) -> SecretStr:
         if not value.get_secret_value():
@@ -76,6 +86,10 @@ class Settings(BaseSettings):
 
     def admin_dsn(self) -> str:
         """관리자 계정 접속 문자열 (DDL·적재용). 비밀번호가 들어 있으니 로그 금지."""
+        if self.postgres_admin_password is None:
+            raise ValueError(
+                "관리자 비밀번호가 없습니다. DDL·적재에는 POSTGRES_ADMIN_PASSWORD가 필요합니다."
+            )
         return self._dsn(self.postgres_admin_user, self.postgres_admin_password)
 
     def readonly_dsn(self) -> str:

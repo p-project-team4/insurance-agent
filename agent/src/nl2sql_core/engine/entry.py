@@ -83,28 +83,30 @@ def run(ir: QueryIR, scope: Scope, *, executor: Executor | None = None) -> Engin
 
     assert ir.period is not None  # 컴파일러가 CLARIFY 로 막았다
     src = _range_source(ir, q)
-    if src is not None:
-        span = ex.data_range(*src)
-        req = (ir.period.start.replace("-", ""), ir.period.end.replace("-", ""))
-        if span is None or req[1] < span[0] or req[0] > span[1]:
-            return _result(
-                EngineStatus.ABSTAIN,
-                ABSTAIN_OUT_OF_RANGE,
-                "요청한 기간에 해당하는 데이터가 없어 답을 확정할 수 없습니다.",
-                empty_reason=EmptyReason.NO_DATA_IN_RANGE,
-                validation=validation,
-                applied_rules=rules,
-                **base,
-            )
-        if req[0] < span[0] or req[1] > span[1]:
-            rules.append(PARTIAL_RANGE_RULE)
-
-    t0 = time.perf_counter()
+    # 기간 확인 → 판정 → 본 조회를 한 트랜잭션(같은 스냅샷)에서 한다. 빠져나오면 롤백된다.
     try:
-        out = ex.execute(q.sql, q.params)
+        with ex.session() as sess:
+            if src is not None:
+                span = sess.data_range(*src)
+                req = (ir.period.start.replace("-", ""), ir.period.end.replace("-", ""))
+                if span is None or req[1] < span[0] or req[0] > span[1]:
+                    return _result(
+                        EngineStatus.ABSTAIN,
+                        ABSTAIN_OUT_OF_RANGE,
+                        "요청한 기간에 해당하는 데이터가 없어 답을 확정할 수 없습니다.",
+                        empty_reason=EmptyReason.NO_DATA_IN_RANGE,
+                        validation=validation,
+                        applied_rules=rules,
+                        **base,
+                    )
+                if req[0] < span[0] or req[1] > span[1]:
+                    rules.append(PARTIAL_RANGE_RULE)
+
+            t0 = time.perf_counter()
+            out = sess.execute(q.sql, q.params)
+            elapsed = (time.perf_counter() - t0) * 1000
     except ExecutionTimeout:
         raise EngineError(ENGINE_TIMEOUT, "조회 시간이 제한을 넘었습니다.") from None
-    elapsed = (time.perf_counter() - t0) * 1000
 
     rows = [list(r) for r in out.rows]
     empty: EmptyReason | None = None

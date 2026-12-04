@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg
@@ -33,6 +34,16 @@ def processed(tmp_path_factory) -> Path:
     return base / "processed"
 
 
+def _load(admin_conn: psycopg.Connection, processed: Path) -> None:
+    for t in TABLES:
+        cols = ", ".join(t.db_column_names)
+        sql = f"COPY {t.name} ({cols}) FROM STDIN WITH (FORMAT csv, HEADER true)"
+        with admin_conn.cursor() as cur, cur.copy(sql) as copy:
+            with open(processed / t.csv_file, "rb") as f:
+                while chunk := f.read(1 << 16):
+                    copy.write(chunk)
+
+
 @pytest.fixture
 def schema(
     admin_conn: psycopg.Connection, db_settings: dict[str, str], processed: Path
@@ -42,13 +53,7 @@ def schema(
     try:
         admin_conn.execute(f"SET search_path TO {name}")
         apply_ddl(admin_conn)
-        for t in TABLES:
-            cols = ", ".join(t.db_column_names)
-            sql = f"COPY {t.name} ({cols}) FROM STDIN WITH (FORMAT csv, HEADER true)"
-            with admin_conn.cursor() as cur, cur.copy(sql) as copy:
-                with open(processed / t.csv_file, "rb") as f:
-                    while chunk := f.read(1 << 16):
-                        copy.write(chunk)
+        _load(admin_conn, processed)
         reader = db_settings["POSTGRES_READONLY_USER"]
         admin_conn.execute(f"GRANT USAGE ON SCHEMA {name} TO {reader}")
         admin_conn.execute(f"GRANT SELECT ON ALL TABLES IN SCHEMA {name} TO {reader}")
@@ -161,8 +166,12 @@ def test_missing_period_clarifies(ex):
 
 def test_timeout_raises_engine_error(db_settings, schema):
     class SlowExecutor(PostgresExecutor):
-        def execute(self, sql, params):  # 테스트에서만: 느린 쿼리로 바꿔 시간 제한을 건다
-            return super().execute("SELECT pg_sleep(5)", [])
+        @contextmanager
+        def session(self):  # 테스트에서만: 본 조회를 느린 쿼리로 바꿔 시간 제한을 건다
+            with super().session() as s:
+                real = s.execute
+                s.execute = lambda sql, params: real("SELECT pg_sleep(5)", [])
+                yield s
 
     slow = SlowExecutor(
         _connector(db_settings, "READONLY", schema), timeout_seconds=0.3, max_rows=100
@@ -202,6 +211,38 @@ def test_write_rejected_in_read_only_transaction(db_settings, schema, admin_conn
     assert admin_conn.execute("SELECT count(*) FROM sdb1_i_pt_vctm").fetchone() == before
 
 
+def test_write_rejected_even_with_autocommit_connection(db_settings, schema, admin_conn):
+    # autocommit=True 로 만든 관리자 연결을 끼워도 실행기가 autocommit 을 꺼서 쓰기를 거부한다.
+    info = psycopg.conninfo.make_conninfo(
+        host=db_settings["POSTGRES_HOST"],
+        port=db_settings["POSTGRES_PORT"],
+        dbname=db_settings["POSTGRES_DB"],
+        user=db_settings["POSTGRES_ADMIN_USER"],
+        password=db_settings["POSTGRES_ADMIN_PASSWORD"],
+        connect_timeout=3,
+        options=f"-c search_path={schema}",
+    )
+    adm = PostgresExecutor(
+        lambda: psycopg.connect(info, autocommit=True), timeout_seconds=10, max_rows=100
+    )
+    before = admin_conn.execute("SELECT count(*) FROM sdb1_i_pt_vctm").fetchone()
+    with pytest.raises(EngineError) as e:
+        adm.execute("DELETE FROM sdb1_i_pt_vctm", [])
+    assert e.value.reason_code == "ENGINE_DB_ERROR"
+    assert admin_conn.execute("SELECT count(*) FROM sdb1_i_pt_vctm").fetchone() == before
+
+
+def test_timeout_during_fetch_also_becomes_execution_timeout(db_settings, schema):
+    # 서버 측 커서는 실행이 아니라 가져오는 시점에 시간 초과가 날 수 있다. 어느 쪽이든 변환된다.
+    ex = PostgresExecutor(
+        _connector(db_settings, "READONLY", schema), timeout_seconds=0.3, max_rows=100
+    )
+    with pytest.raises(ExecutionTimeout):
+        ex.execute("SELECT pg_sleep(5)", [])
+    with pytest.raises(ExecutionTimeout):
+        ex.execute("SELECT g, pg_sleep(0.2) FROM generate_series(1, 20) g", [])
+
+
 def test_connection_failure_raises_engine_error():
     def bad():
         return psycopg.connect("host=127.0.0.1 port=1 dbname=x user=u connect_timeout=1")
@@ -209,3 +250,59 @@ def test_connection_failure_raises_engine_error():
     with pytest.raises(EngineError) as e:
         PostgresExecutor(bad, timeout_seconds=1, max_rows=10).execute("SELECT 1", [])
     assert e.value.reason_code == "ENGINE_DB_UNAVAILABLE" and "127.0.0.1" not in e.value.message
+
+
+# --- 데이터 기간을 기억하지 않는다: 같은 실행기로 DB를 바꿔 가며 연속 질문 (이슈 #35) ---
+
+
+def _q(ex, start, end):
+    return run(make_ir(9000101, ["claim_count"], start=start, end=end), SCOPE, executor=ex)
+
+
+def test_range_shrinks_after_reload_abstains(ex, admin_conn):
+    first = _q(ex, "2020-01", "2020-06")  # 기간을 읽게 한다 (데이터는 2018-07 ~ 2020-06)
+    assert first.status == EngineStatus.EXECUTED
+    # 재적재로 데이터가 앞쪽 한 달로 줄어든 상황
+    admin_conn.execute("UPDATE sdb1_i_pt_accd SET accd_dt = '201807'")
+    r = _q(ex, "2020-01", "2020-06")
+    assert (r.status, r.reason_code) == (EngineStatus.ABSTAIN, "ABSTAIN_OUT_OF_RANGE")
+    assert r.empty_reason == EmptyReason.NO_DATA_IN_RANGE and r.rows == []
+
+
+def test_range_grows_after_reload_executes(ex, admin_conn):
+    r = _q(ex, "2022-01", "2022-12")
+    assert r.reason_code == "ABSTAIN_OUT_OF_RANGE"
+    admin_conn.execute(
+        "UPDATE sdb1_i_pt_accd SET accd_dt = '202206' "
+        "WHERE accd_sn = (SELECT max(accd_sn) FROM sdb1_i_pt_accd)"
+    )
+    r = _q(ex, "2022-01", "2022-12")
+    assert r.status == EngineStatus.EXECUTED and r.reason_code is None
+
+
+def test_empty_table_then_loaded(ex, admin_conn, processed):
+    tables = ", ".join(t.name for t in TABLES)
+    admin_conn.execute(f"TRUNCATE {tables}")
+    r = _q(ex, "2019-01", "2019-12")
+    assert (r.status, r.empty_reason) == (EngineStatus.ABSTAIN, EmptyReason.NO_DATA_IN_RANGE)
+    _load(admin_conn, processed)
+    r = _q(ex, "2018-06", "2020-06")
+    assert r.status == EngineStatus.EXECUTED and r.rows == [[1]]
+
+
+def test_session_is_repeatable_read_and_read_only(ex):
+    with ex.session() as s:
+        s.data_range("sdb1_i_pt_accd", "accd_dt")
+        iso = s.execute("SELECT current_setting('transaction_isolation')", []).rows
+        ro = s.execute("SELECT current_setting('transaction_read_only')", []).rows
+    assert iso == [("repeatable read",)] and ro == [("on",)]
+
+
+def test_range_and_query_use_same_snapshot(ex, admin_conn):
+    # 세션 도중 다른 연결이 데이터를 바꿔도, 이 세션은 처음 본 모습 그대로 본다.
+    with ex.session() as s:
+        before = s.data_range("sdb1_i_pt_accd", "accd_dt")
+        admin_conn.execute("UPDATE sdb1_i_pt_accd SET accd_dt = '209912'")
+        assert s.data_range("sdb1_i_pt_accd", "accd_dt") == before
+    with ex.session() as s:
+        assert s.data_range("sdb1_i_pt_accd", "accd_dt") == ("209912", "209912")

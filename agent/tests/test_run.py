@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import insurance_common
 import pytest
 
@@ -14,11 +16,23 @@ SCOPE = Scope(allowed_join_sns=frozenset({9000101}))
 
 
 class FakeExecutor:
-    def __init__(self, output=None, span=("201807", "202006"), error=None):
+    def __init__(self, output=None, span=("201807", "202006"), error=None, range_error=None):
         self.output = output or QueryOutput(["claim_count"], [(3,)])
         self.span = span
         self.error = error
+        self.range_error = range_error
         self.executed = 0
+        self.sessions = 0
+        self.open_sessions = 0
+
+    @contextmanager
+    def session(self):
+        self.sessions += 1
+        self.open_sessions += 1
+        try:
+            yield self
+        finally:
+            self.open_sessions -= 1
 
     def execute(self, sql, params):
         self.executed += 1
@@ -27,6 +41,8 @@ class FakeExecutor:
         return self.output
 
     def data_range(self, table, column):
+        if self.range_error:
+            raise self.range_error
         return self.span
 
 
@@ -83,6 +99,28 @@ def test_4_timeout_raises_engine_error():
         run(ir(), SCOPE, executor=FakeExecutor(error=ExecutionTimeout("x")))
     assert e.value.reason_code == "ENGINE_TIMEOUT"
     assert "x" not in e.value.message
+
+
+def test_4_range_timeout_raises_engine_error():
+    ex = FakeExecutor(range_error=ExecutionTimeout("secret-sql"))
+    with pytest.raises(EngineError) as e:
+        run(ir(), SCOPE, executor=ex)
+    assert e.value.reason_code == "ENGINE_TIMEOUT"
+    assert "secret-sql" not in e.value.message
+    assert ex.executed == 0
+    assert ex.open_sessions == 0
+
+
+def test_range_check_and_query_share_one_session():
+    ex = FakeExecutor()
+    run(ir(), SCOPE, executor=ex)
+    assert ex.sessions == 1 and ex.executed == 1 and ex.open_sessions == 0
+
+
+def test_out_of_range_closes_session_without_query():
+    ex = FakeExecutor(span=("202101", "202112"))
+    run(ir(), SCOPE, executor=ex)
+    assert ex.sessions == 1 and ex.executed == 0 and ex.open_sessions == 0
 
 
 def test_5_zero_rows_is_no_match_answer():
