@@ -10,6 +10,7 @@
 cd agent
 python3.13 -m venv .venv
 source .venv/bin/activate
+pip install -e ../common   # 공용 계약 패키지(insurance_common)를 먼저 설치
 pip install -e ".[dev]"
 pytest
 ```
@@ -76,7 +77,7 @@ docker compose stop       # 끄기 (데이터 유지)
 
 | 경로 | 역할 |
 |---|---|
-| `src/nl2sql_core/contracts/` | Query IR, 상태 코드, 실행기 반환 형식 (공동 계약) |
+| `src/nl2sql_core/contracts/` | Query IR 사본, 그리고 공용 패키지(insurance_common)의 상태·결과·범위 재export. 엔진 성공은 EXECUTED, 오류는 예외 |
 | `src/nl2sql_core/engine/` | 컴파일러, 사전 검사, 실행기, 결과 검증 |
 | `src/nl2sql_core/data/` | 테이블 정의, 전처리, DDL 적용, 적재기 |
 | `sql/` | DDL |

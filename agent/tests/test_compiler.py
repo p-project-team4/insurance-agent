@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from nl2sql_core.contracts import Period, QueryIR, Scope, Status
+from nl2sql_core.contracts import EngineStatus, Period, QueryIR, Scope
 from nl2sql_core.engine import CompiledQuery, CompileError, compile_ir
 
 SUBJECT = "9000101"
@@ -258,14 +258,14 @@ EVIL = "1; DROP TABLE x"
 def test_subject_text_never_in_sql():
     with pytest.raises(CompileError) as ei:
         compile_ir(ir(subject=EVIL), SCOPE)
-    assert ei.value.status == Status.BLOCK
+    assert ei.value.status == EngineStatus.BLOCK
     assert EVIL not in str(ei.value) and "DROP" not in str(ei.value)
 
 
 def test_unknown_metric_quote_not_in_sql_or_params():
     with pytest.raises(CompileError) as ei:
         compile_ir(ir(metrics=["claim_count'; DROP TABLE x;--"]), SCOPE)
-    assert ei.value.status == Status.RETRY
+    assert ei.value.status == EngineStatus.RETRY
     assert ei.value.reason_code == "RETRY_COMPILE_FAILED"
 
 
@@ -273,7 +273,7 @@ def test_unknown_metric_quote_not_in_sql_or_params():
 def test_unknown_dimension_rejected(field):
     with pytest.raises(CompileError) as ei:
         compile_ir(ir(**{field: ["x' OR '1'='1"]}), SCOPE)
-    assert (ei.value.status, ei.value.reason_code) == (Status.RETRY, "RETRY_COMPILE_FAILED")
+    assert (ei.value.status, ei.value.reason_code) == (EngineStatus.RETRY, "RETRY_COMPILE_FAILED")
 
 
 def test_valid_output_contains_only_catalog_words():
@@ -289,34 +289,37 @@ def test_subject_not_numeric_block():
     for bad in ("abc", "", " 9000101", "-9000101", "9000101.0", "٩٠٠"):
         with pytest.raises(CompileError) as ei:
             compile_ir(ir(subject=bad), SCOPE)
-        assert (ei.value.status, ei.value.reason_code) == (Status.BLOCK, "BLOCK_SCOPE_VIOLATION")
+        assert (ei.value.status, ei.value.reason_code) == (
+            EngineStatus.BLOCK,
+            "BLOCK_SCOPE_VIOLATION",
+        )
 
 
 def test_subject_too_long_digits_block():
     # 파이썬은 4300자리가 넘는 숫자 문자열을 int 로 바꾸면 ValueError 를 낸다.
     with pytest.raises(CompileError) as ei:
         compile_ir(ir(subject="9" * 5000), Scope(allowed_join_sns=frozenset({1})))
-    assert (ei.value.status, ei.value.reason_code) == (Status.BLOCK, "BLOCK_SCOPE_VIOLATION")
+    assert (ei.value.status, ei.value.reason_code) == (EngineStatus.BLOCK, "BLOCK_SCOPE_VIOLATION")
     assert "9999" not in str(ei.value)
 
 
 def test_subject_out_of_scope_block():
     with pytest.raises(CompileError) as ei:
         compile_ir(ir(subject="9000999"), SCOPE)
-    assert (ei.value.status, ei.value.reason_code) == (Status.BLOCK, "BLOCK_SCOPE_VIOLATION")
+    assert (ei.value.status, ei.value.reason_code) == (EngineStatus.BLOCK, "BLOCK_SCOPE_VIOLATION")
     assert "9000999" not in str(ei.value)
 
 
 def test_no_period_clarify():
     with pytest.raises(CompileError) as ei:
         compile_ir(ir(period=None), SCOPE)
-    assert (ei.value.status, ei.value.reason_code) == (Status.CLARIFY, "CLARIFY_NO_DATE_TYPE")
+    assert (ei.value.status, ei.value.reason_code) == (EngineStatus.CLARIFY, "CLARIFY_NO_DATE_TYPE")
 
 
 def test_empty_metrics_retry():
     with pytest.raises(CompileError) as ei:
         compile_ir(ir(metrics=[]), SCOPE)
-    assert (ei.value.status, ei.value.reason_code) == (Status.RETRY, "RETRY_COMPILE_FAILED")
+    assert (ei.value.status, ei.value.reason_code) == (EngineStatus.RETRY, "RETRY_COMPILE_FAILED")
 
 
 def test_unknown_metric_retry_message_has_id_only():
@@ -344,13 +347,13 @@ def test_unknown_metric_retry_message_has_id_only():
 def test_unsupported_combinations_retry(kw):
     with pytest.raises(CompileError) as ei:
         compile_ir(ir(role="insured", **kw), SCOPE)
-    assert (ei.value.status, ei.value.reason_code) == (Status.RETRY, "RETRY_COMPILE_FAILED")
+    assert (ei.value.status, ei.value.reason_code) == (EngineStatus.RETRY, "RETRY_COMPILE_FAILED")
 
 
 def test_scope_checked_before_other_errors():
     with pytest.raises(CompileError) as ei:
         compile_ir(ir(subject="1", metrics=[], period=None), SCOPE)
-    assert ei.value.status == Status.BLOCK
+    assert ei.value.status == EngineStatus.BLOCK
 
 
 def test_compiled_query_is_immutable_and_typed():
