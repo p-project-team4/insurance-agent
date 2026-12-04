@@ -55,6 +55,12 @@ uvicorn query_service.api:app --reload --port 8000
 }
 ```
 
+결과 표(`table`) 형식 (프런트와 합의, 2026-12-05)
+
+- 컬럼명은 한국어. 엔진이 주는 카탈로그 ID(`claim_count` 등)를 응답 만들 때 `column_labels.py`가 시맨틱 레이어 보험 카탈로그 이름으로 바꾼다. 금액 단위는 컬럼명에 넣는다 (`기록된 보험금 지급액 합계(천원)`). 결과 검증·감사 로그는 ID 그대로다.
+- 날짜는 `"YYYYMM"` 문자열, 금액·건수는 정수, 빈 값은 `null`.
+- 화면 전용 필드(view, 대상자 요약)는 따로 두지 않는다. UI는 `evidence.query_ir.group_by`에 월 차원(`_month`)이 있으면 타임라인 탭을 띄운다. `query_ir`는 ANSWER일 때 들어간다.
+
 | 상태 | 의미 | 응답 특징 |
 | --- | --- | --- |
 | ANSWER | 조회해서 답함 | `answer`, `table`, `evidence.sql` |
@@ -183,6 +189,7 @@ QUERY_SERVICE_ENGINE=nl2sql uvicorn query_service.api:app --reload  # API 전체
 | `src/query_service/ports.py` | 교체 지점 Protocol, `Components` |
 | `src/query_service/mocks.py` | 1주차 규칙 기반 mock 구현 |
 | `src/query_service/adapters/` | 실제 모듈 어댑터 (`semantic.py` 시맨틱 레이어, `nl2sql.py` 엔진) |
+| `src/query_service/column_labels.py` | 응답 표 컬럼 ID → 한국어 컬럼명 |
 | `src/query_service/wiring.py` | 환경변수로 실제 모듈을 끼우는 `default_components()` |
 | `scripts/check_engine_db.py` | 고정 Query IR로 Backend → Engine → DB 연결 확인 |
 | `src/query_service/config.py` | 설정값 (데이터 기간, 결과 검증 켜기·끄기, 재해석 최대 횟수) |

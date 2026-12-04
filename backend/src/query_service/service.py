@@ -12,6 +12,7 @@ import threading
 import time
 from typing import Any
 
+from query_service.column_labels import to_korean_columns
 from query_service.contracts import (
     Evidence,
     QueryRequest,
@@ -78,7 +79,8 @@ def to_response(state: dict[str, Any]) -> QueryResponse:
     table = None
     # BLOCK이면 표를 절대 내보내지 않는다 (UI 규칙과 같음).
     if status is Status.ANSWER and state.get("columns"):
-        table = Table(columns=state["columns"], rows=state.get("rows", []))
+        # 컬럼 ID(claim_count 등)는 응답에서만 한국어 이름으로 바꾼다 (column_labels.py)
+        table = Table(columns=to_korean_columns(state["columns"]), rows=state.get("rows", []))
     return QueryResponse(
         status=status,
         answer=state.get("answer") or "",

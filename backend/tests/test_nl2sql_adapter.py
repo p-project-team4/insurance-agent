@@ -119,7 +119,7 @@ def test_mock_interpreter_ir_reaches_engine_and_answers() -> None:
     assert res.status_code == 200
     body = res.json()
     assert body["status"] == "ANSWER", body
-    assert body["table"] == {"columns": ["claim_count"], "rows": [[7]]}
+    assert body["table"] == {"columns": ["보험금 청구 건수"], "rows": [[7]]}
     assert ex.calls and 101 in ex.calls[0][1]
 
 
