@@ -2,7 +2,7 @@
 
 조사 담당자의 질문을 받아 LangGraph 파이프라인으로 처리하고 `POST /query`로 돌려주는 백엔드다.
 1주차는 **mock 파이프라인**이다. 4가지 처리 상태(ANSWER/CLARIFY/BLOCK/ABSTAIN) 분기와 API 형식을 먼저 고정하고,
-NL2SQL 엔진(`agent/` 의 `nl2sql_core`)과 LLM은 교체 지점에 나중에 끼운다. 아래 명령은 모두 `backend/`에서 실행한다.
+NL2SQL 엔진(`agent/` 의 `nl2sql_core`)과 LLM은 환경변수로 교체 지점에 끼운다 (기본은 둘 다 mock). 아래 명령은 모두 `backend/`에서 실행한다.
 
 ## 실행
 
@@ -100,9 +100,9 @@ START → guard ─(BLOCK)──────────────────
 | `Guard` | 키워드·정규식 차단 규칙 | 정책 가드 + LLM 분류기 (정규식은 1차 방어로 유지 권장) |
 | `ScopeChecker` | 범위 밖 키워드, 데이터 기간(2018.06~2020.06, `config.py`) 월 단위 검사 | 시맨틱 레이어 메타 |
 | `ClarifyDetector` | 모호한 표현 키워드 | 시맨틱 레이어 CLARIFY로 흡수 예정 |
-| `QueryInterpreter` | `MockInterpreter`: 고정 Query IR (`demo_count`) | `SemanticLayerInterpreter` (`semantic_layer.resolve`) |
+| `QueryInterpreter` | `MockInterpreter`: 고정 Query IR (`claim_count`, 전체 기간) | `SemanticLayerInterpreter` (`semantic_layer.resolve`) |
 | `TargetScopeResolver` | `MockTargetScope`: 숫자 ID는 그대로, 그 밖은 가명번호 1 | 인증·권한 정보로 허용 대상 결정 |
-| `QueryEngine` | 고정 mock 답변 (`run(ir, scope)`, 실행 전 검사는 읽기 전용 SELECT만 흉내) | `Nl2SqlEngineAdapter` (`nl2sql_core.engine.compile_ir` + 실행기) |
+| `QueryEngine` | 고정 mock 답변 (`run(ir, scope)`, 실행 전 검사는 읽기 전용 SELECT만 흉내) | `Nl2SqlEngineAdapter` (`nl2sql_core.engine.run`, `QUERY_SERVICE_ENGINE=nl2sql`) |
 | `ResultValidator` | 규칙 기반 결과 검증 (`RuleResultValidator`) | 결과·근거 검증 |
 
 ### 시맨틱 레이어 연결 (`adapters/semantic.py`, `wiring.py`)
@@ -122,17 +122,39 @@ Semantic RETRY와 Engine·결과 검증 실패는 턴당 최대 2회의 재시�
 | `QUERY_SERVICE_INTERPRETER` | `mock`(기본, LLM 호출 없음) 또는 `claude` |
 | `QUERY_SERVICE_CLAUDE_MODEL` | `claude`일 때 모델 ID (없으면 `ANTHROPIC_MODEL`). 키는 `ANTHROPIC_API_KEY` |
 | `QUERY_SERVICE_MOCK_DATA_ONLY` | 모의 데이터 전용 배포에서 `true`로 설정해야 Claude 호출 가능 |
+| `QUERY_SERVICE_ENGINE` | `mock`(기본, DB 없음) 또는 `nl2sql`(실제 엔진 + PostgreSQL 읽기 전용 계정) |
+| `QUERY_SERVICE_DB_CONNECT_TIMEOUT` | `nl2sql`일 때 DB 접속 대기 시간(초, 기본 5) |
 
 승인된 번들에서 자유로운 모의 질문, 같은 대상의 후속 질문 및 동적 재해석을 지원한다. 실제 개인정보·기관 원본 자료·물리 매핑을 포함한 환경에서는 Claude 모드를 사용하지 않는다.
 
 테스트는 가짜 interpreter를 넣으므로 API 키 없이 돈다 (`tests/test_semantic_adapter.py`).
 
-### NL2SQL 엔진 연결 (`adapters/nl2sql.py`, 골격)
+### NL2SQL 엔진 연결 (`adapters/nl2sql.py`)
 
-`Nl2SqlEngineAdapter.run(ir, scope)`가 공용 `insurance_common.QueryIR`과 허용 범위로 `compile_ir`를 부른다.
-`CompileError`는 `EngineResult(status=RETRY/BLOCK/CLARIFY)`로 바꾸고, 성공하면 실행기(`executor(sql, params)`)를 불러 `EXECUTED`를 돌려준다.
-Agent에는 읽기 전용 실행기와 `run()`이 있다. 기본 Backend 엔진은 mock이며 실제 Engine 연결은 통합 리뷰 항목이다. `nl2sql_core`는 필수 의존성이 아니며, 테스트(`tests/test_nl2sql_adapter.py`)는 설치돼 있지 않으면 건너뛴다
-(`pip install -e ../agent` 또는 `PYTHONPATH=../agent/src`).
+`Nl2SqlEngineAdapter.run(ir, scope)`는 Agent의 엔진 입구 `nl2sql_core.engine.run(ir, scope)`를 그대로 부른다.
+엔진이 컴파일 → 실행 전 검사 → 데이터 기간 확인 → 읽기 전용 실행 → 상태 판정까지 하고, 공용 `insurance_common.EngineResult`를 돌려준다.
+어댑터는 결과를 고치지 않는다. DB 접속 실패·시간 초과는 `EngineError` 예외로 올라와 API가 HTTP 500 + `ERROR`로 응답한다.
+
+| 엔진 상태 | backend 처리 |
+| --- | --- |
+| `EXECUTED` | 결과 검증(`validate_result`) 통과 시 `ANSWER` |
+| `RETRY` | interpret로 돌아가 재해석 (한도 넘으면 `ABSTAIN`) |
+| `BLOCK` / `CLARIFY` / `ABSTAIN` | 그대로 응답 (표 없음) |
+
+켜는 법 (`backend/`에서):
+
+```bash
+pip install -e ../agent            # nl2sql_core 설치 (또는 pip install -e ".[engine]" 전에 먼저)
+# DB 접속 정보: 환경변수 또는 backend/.env (agent/.env.example 형식, 읽기 전용 계정만 있으면 된다)
+#   POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB, POSTGRES_READONLY_USER, POSTGRES_READONLY_PASSWORD
+python scripts/check_engine_db.py --join-sn <DB에 있는 가명 차주번호>   # 고정 IR로 DB 연결만 확인
+QUERY_SERVICE_ENGINE=nl2sql uvicorn query_service.api:app --reload  # API 전체를 실제 엔진으로
+```
+
+`QUERY_SERVICE_INTERPRETER=mock`이면 질문과 상관없이 고정 IR(`claim_count`, 데이터 전체 기간, 사고일 기준)이 엔진으로 간다.
+화면의 대상자 ID가 숫자면 그대로 가명 차주번호로 쓰고, 숫자가 아니면(`A` 등) `MOCK_JOIN_SN=1`로 바꾼다.
+
+테스트(`tests/test_nl2sql_adapter.py`)는 가짜 실행기를 넣어 DB 없이 돌고, `nl2sql_core`가 설치돼 있지 않으면 건너뛴다.
 
 바꿀 때는 같은 메서드를 가진 객체를 `Components`에 넣어 `QueryService(components)`로 만든다. 노드·API 코드는 고치지 않는다.
 
@@ -160,8 +182,9 @@ Agent에는 읽기 전용 실행기와 `run()`이 있다. 기본 Backend 엔진�
 | `src/query_service/contracts.py` | 요청·응답 Pydantic 모델 (API 계약의 기준). 공용 상태 코드를 다시 내보냄 |
 | `src/query_service/ports.py` | 교체 지점 Protocol, `Components` |
 | `src/query_service/mocks.py` | 1주차 규칙 기반 mock 구현 |
-| `src/query_service/adapters/` | 실제 모듈 어댑터 (`semantic.py` 시맨틱 레이어, `nl2sql.py` 엔진 골격) |
+| `src/query_service/adapters/` | 실제 모듈 어댑터 (`semantic.py` 시맨틱 레이어, `nl2sql.py` 엔진) |
 | `src/query_service/wiring.py` | 환경변수로 실제 모듈을 끼우는 `default_components()` |
+| `scripts/check_engine_db.py` | 고정 Query IR로 Backend → Engine → DB 연결 확인 |
 | `src/query_service/config.py` | 설정값 (데이터 기간, 결과 검증 켜기·끄기, 재해석 최대 횟수) |
 | `src/query_service/graph/` | State, 노드, 그래프 조립 |
 | `src/query_service/service.py` | 그래프 실행, State → 응답 변환, 감사 로그 |

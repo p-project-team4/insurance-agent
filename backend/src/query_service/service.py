@@ -40,7 +40,7 @@ class QueryService:
     ) -> None:
         # enable_result_validation, max_retries를 안 주면 config.py 값을 쓴다.
         self.graph = build_graph(
-            components or default_components(),  # 환경변수 QUERY_SERVICE_INTERPRETER
+            components or default_components(),  # 환경변수 QUERY_SERVICE_INTERPRETER·ENGINE
             checkpointer,
             enable_result_validation=enable_result_validation,
             max_retries=max_retries,

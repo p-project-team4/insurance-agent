@@ -59,3 +59,23 @@ ENABLE_RESULT_VALIDATION: bool = _bool_from_env("QUERY_SERVICE_ENABLE_RESULT_VAL
 # 재해석(RETRY) 최대 횟수. 처음 시도를 빼고 센다: 2면 처음 1번 + 재시도 2번 = 최대 3번 실행.
 # 넘으면 ABSTAIN으로 끝낸다 (docs/status-criteria.md 의 ABSTAIN_RESULT_INVALID 등).
 MAX_REINTERPRET_RETRIES: int = 2
+
+
+# ---------------------------------------------------------------- 실제 엔진 DB 접속
+def _positive_int_from_env(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        value = int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(f"{name}는 양의 정수(초)여야 합니다: {raw!r}") from exc
+    if value <= 0:
+        raise ValueError(f"{name}는 양의 정수(초)여야 합니다: {raw!r}")
+    return value
+
+
+# DB 접속 대기 시간(초). QUERY_SERVICE_ENGINE=nl2sql 일 때만 쓴다.
+# 값이 없으면 libpq가 끝없이 기다릴 수 있다 (Windows에서 DB가 꺼져 있으면 요청이 멈춤).
+# 덮어쓰기: QUERY_SERVICE_DB_CONNECT_TIMEOUT=10
+DB_CONNECT_TIMEOUT_SECONDS: int = _positive_int_from_env("QUERY_SERVICE_DB_CONNECT_TIMEOUT", 5)
