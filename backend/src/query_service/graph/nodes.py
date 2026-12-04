@@ -22,8 +22,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from query_service.contracts import ReasonCode, Status
-from query_service.graph.state import GraphState, Turn
+from query_service.contracts import InternalStatus, ReasonCode, Status
+from query_service.graph.state import GraphState, Turn, new_attempt_state
 from query_service.ports import (
     Components,
     Decision,
@@ -36,13 +36,16 @@ from query_service.ports import (
 NodeFn = Callable[[GraphState], dict[str, Any]]
 
 # 실패 단계 → 재해석 한도를 넘었을 때의 최종 사유 코드 (docs/status-criteria.md)
+STAGE_SEMANTIC = "semantic"
 STAGE_PRECHECK = "precheck"
 STAGE_VALIDATION = "validation"
 EXHAUSTED_REASON = {
+    STAGE_SEMANTIC: ReasonCode.ABSTAIN_SEMANTIC,
     STAGE_PRECHECK: ReasonCode.ABSTAIN_PRECHECK_FAILED,
     STAGE_VALIDATION: ReasonCode.ABSTAIN_RESULT_INVALID,
 }
 EXHAUSTED_MESSAGE = {
+    STAGE_SEMANTIC: "{n}번 해석했지만 조회 조건을 확정할 수 없습니다.",
     STAGE_PRECHECK: "조회문을 {n}번 만들었지만 실행 전 검사를 통과하지 못해 "
     "답을 확정할 수 없습니다.",
     STAGE_VALIDATION: "{n}번 조회했지만 결과 검증을 통과하지 못해 답을 확정할 수 없습니다.",
@@ -83,15 +86,24 @@ def _decision_update(status: Status, decision: Decision) -> dict[str, Any]:
 
 
 def _interpretation_update(i: Interpretation) -> dict[str, Any]:
+    if i.status is InternalStatus.RETRY:
+        return {
+            "attempted_ir": i.attempted_ir.model_dump(mode="json") if i.attempted_ir else None,
+            "failure": {"stage": STAGE_SEMANTIC, "code": ReasonCode.RETRY_SEMANTIC.value,
+                        "message": i.message},
+        }
+    semantic = i.semantic.model_dump(mode="json") if i.semantic else None
     if i.resolved:
         assert i.query_ir is not None
         return {
             "query_ir": i.query_ir.model_dump(mode="json"),
             "interpret_rules": list(i.applied_rules),
+            "semantic": semantic,
             "applied_rules": list(i.applied_rules),
         }
     return {
         "status": Status(i.status).value,
+        "semantic": semantic,
         "reason_code": i.reason_code,
         "message": i.message,
         "applied_rules": list(i.applied_rules),
@@ -140,12 +152,14 @@ def make_nodes(
     def interpret(state: GraphState) -> dict[str, Any]:
         """질문 → Query IR. 재해석(retry 뒤)이면 이전 실패 사유를 feedback으로 넘긴다."""
         prev = state.get("previous_ir")
+        attempted = state.get("attempted_ir")
         i = c.interpreter.interpret(
             state["question"],
             state.get("target"),
             state.get("history", []),
             QueryIR.model_validate(prev) if prev else None,
-            list(state.get("retry_reasons", [])),
+            list(state.get("feedback", [])),
+            attempted_ir=QueryIR.model_validate(attempted) if attempted else None,
         )
         return _interpretation_update(i)
 
@@ -164,7 +178,7 @@ def make_nodes(
             }
         r = c.engine.run(ir, scope)
         update = _result_update(r)
-        update["query_ir"] = r.query_ir or state["query_ir"]
+        update["query_ir"] = state["query_ir"]
         update["applied_rules"] = [*state.get("interpret_rules", []), *r.applied_rules]
         update["failure"] = None
         if r.status is EngineStatus.RETRY:
@@ -227,12 +241,20 @@ def make_nodes(
                 "reason_code": EXHAUSTED_REASON[stage].value,
                 "message": EXHAUSTED_MESSAGE[stage].format(n=count + 1),
                 "retry_reasons": reasons,
-                # 확정되지 않은 답·표는 내보내지 않는다 (sql·query_ir은 감사 로그용으로 남긴다)
-                "answer": "",
-                "columns": [],
-                "rows": [],
+                **new_attempt_state(),
+                "attempted_ir": None,
             }
-        return {"retry_count": count + 1, "retry_reasons": reasons, "failure": None}
+        semantic_failure = failure["stage"] == STAGE_SEMANTIC
+        attempted = state.get("attempted_ir" if semantic_failure else "query_ir")
+        detail = failure["message"] if semantic_failure else failure["code"]
+        return {
+            **new_attempt_state(),
+            "attempted_ir": attempted,
+            "feedback": [*state.get("feedback", []), detail],
+            "retry_count": count + 1,
+            "retry_reasons": reasons,
+            "failure": None,
+        }
 
     def respond(state: GraphState) -> dict[str, Any]:
         """턴을 마무리하고 history에 요약을 붙인다 (다음 질문의 맥락)."""
@@ -240,9 +262,11 @@ def make_nodes(
             "question": state["question"],
             "status": state["status"],
             "reason_code": state.get("reason_code"),
-            "query_ir": state.get("query_ir"),
+            "query_ir": state.get("query_ir") if state["status"] == Status.ANSWER else None,
         }
-        update: dict[str, Any] = {"history": [turn]}
+        update: dict[str, Any] = {
+            "history": [turn], "attempted_ir": None, "feedback": [], "failure": None,
+        }
         # 답한 턴의 IR만 다음 턴 맥락(previous_ir)으로 남긴다. 그 밖의 턴은 이전 값을 유지한다.
         if state["status"] == Status.ANSWER.value and state.get("query_ir"):
             update["previous_ir"] = state["query_ir"]

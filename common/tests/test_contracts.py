@@ -80,3 +80,16 @@ def test_nl2sql_error_codes_are_shared_reason_codes() -> None:
     errors = pytest.importorskip("nl2sql_core.engine.errors", reason="nl2sql_core 미설치")
     codes = {errors.BLOCK_SCOPE_VIOLATION, errors.CLARIFY_NO_DATE_TYPE, errors.RETRY_COMPILE_FAILED}
     assert codes <= {c.value for c in ReasonCode}
+
+
+def test_query_ir_wire_format_and_defaults():
+    from insurance_common import QueryIR
+
+    payload = {
+        "subject": "101", "role": None, "metrics": [], "dimensions": [], "group_by": [],
+        "period": {"start": "2019-01", "end": "2019-12", "date_type": "contract_start_month"},
+    }
+    ir = QueryIR(subject="101", period=payload["period"])
+    assert ir.model_dump(mode="json") == payload
+    assert QueryIR.model_validate_json(ir.model_dump_json()) == ir
+    assert _nl2sql().QueryIR is QueryIR

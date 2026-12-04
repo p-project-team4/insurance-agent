@@ -10,6 +10,7 @@ pip install -e ".[dev]" && pytest  # 이 디렉터리에서 (계약 테스트)
 
 | 이름 | 내용 |
 | --- | --- |
+| `Month`, `Period`, `QueryIR` | 월 형식, 기간과 정규화된 조회 의도 |
 | `Status` | 응답 상태 ANSWER/CLARIFY/BLOCK/ABSTAIN, 서버 오류 전용 ERROR |
 | `InternalStatus` | 그래프 내부 신호 RESOLVED/RETRY/EXECUTED (응답에 안 나감) |
 | `EngineStatus` | 엔진 반환 상태 EXECUTED/RETRY/CLARIFY/BLOCK/ABSTAIN |

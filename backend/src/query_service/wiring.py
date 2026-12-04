@@ -6,7 +6,7 @@ QUERY_SERVICE_INTERPRETER
            모델은 QUERY_SERVICE_CLAUDE_MODEL (없으면 ANTHROPIC_MODEL), 키는 ANTHROPIC_API_KEY.
            pip install -e "../semantic_layer[claude]" 가 필요하다.
 
-엔진은 아직 mock이다 (Nl2SqlEngineAdapter는 실행기가 없어 골격만 있다).
+기본 엔진은 mock이다. 실제 Engine run() 연결은 Backend 통합 작업이다.
 """
 
 from __future__ import annotations
@@ -33,6 +33,10 @@ def default_components() -> Components:
 
         from query_service.adapters.semantic import SemanticLayerInterpreter
 
-        components.interpreter = SemanticLayerInterpreter(claude_interpreter(model))
+        components.interpreter = SemanticLayerInterpreter(
+            claude_interpreter(
+                model, mock_data_only=os.getenv("QUERY_SERVICE_MOCK_DATA_ONLY") == "true"
+            )
+        )
         return components
     raise ValueError(f"{INTERPRETER_ENV}는 mock 또는 claude 여야 합니다: {kind!r}")

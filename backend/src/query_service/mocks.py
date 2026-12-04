@@ -262,6 +262,7 @@ class MockInterpreter:
         history: list[dict],
         previous_ir: QueryIR | None,
         feedback: list[str],
+        attempted_ir: QueryIR | None = None,
     ) -> Interpretation:
         ir = QueryIR(subject=target or DEFAULT_TARGET, metrics=[MOCK_METRIC])
         return Interpretation(

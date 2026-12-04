@@ -1,6 +1,6 @@
-# Semantic Layer · DRAFT
+# Semantic Layer · Phase 2
 
-조사 질문과 선택적 이전 질의 맥락을 지표 중심 Query IR로 변환하는 독립 Python 패키지다. 번들 합성 카탈로그, Mock 데모, Claude 어댑터와 독립 실행 검증을 제공한다. 요청·결과·Query IR 모델은 이 패키지에서 사용하는 **임시 계약(DRAFT)**이다. `RESOLVED`는 조회 의도가 결정됐음을 뜻한다.
+보험 조사 질문을 업무용 Logical Catalog로 해석한다. Interpreter가 반환한 InterpretedIntent에 Python이 기간·기본값·실행 제약을 적용해 공용 QueryIR을 생성한다. 실제 지원 조합과 재해석 계약은 아래 연동 문서에 정리했다.
 
 ## 설치와 실행
 
@@ -9,17 +9,19 @@ Python 3.12 이상을 사용한다. 아래 명령은 이 디렉터리에서 실�
 ```sh
 python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[test]'
+python -m pip install -e ../common -e '.[test]'
 python -m semantic_layer.demo
 python -m pytest
 ```
 
-Mock 데모는 합성 질문에 고정 IR을 돌려준다. 테스트는 주입한 Mock Client를 사용하며 Claude API 키와 SDK 없이 실행할 수 있다. 실제 호출에는 `claude` 추가 의존성, Structured Outputs를 지원하는 승인된 모델 ID, 로컬 환경의 `ANTHROPIC_API_KEY`가 필요하다.
+Mock 데모는 합성 질문에 고정 의미 해석을 제공한다. Claude 어댑터 테스트까지 실행하려면 `.[test,claude]`를 설치한다. 이 테스트는 오프라인 SDK 응답을 사용한다. 실제 호출에는 `claude` 추가 의존성, Structured Outputs를 지원하는 승인된 모델 ID, 로컬 환경의 `ANTHROPIC_API_KEY`가 필요하다.
 
 ```sh
 python -m pip install -e '.[claude]'
 python -m semantic_layer.smoke --model "$ANTHROPIC_MODEL"
 ```
+
+모의 데이터 전용 환경에서 어댑터를 직접 구성할 때는 `claude_interpreter(model, mock_data_only=True)`를 사용한다. 질문과 재해석 피드백을 자유롭게 입력할 수 있으며, 호출자는 입력 데이터의 출처를 확인한다.
 
 연결 점검은 번들 합성 카탈로그와 고정 합성 요청 한 건을 전송한다. `RESOLVED`이면 종료 코드 0이다. 네트워크·인증 오류는 호출 실패로 전파한다.
 

@@ -86,6 +86,7 @@ def to_response(state: dict[str, Any]) -> QueryResponse:
         clarify_options=state.get("clarify_options") or [],
         table=table,
         evidence=Evidence(
+            semantic=state.get("semantic"),
             applied_rules=state.get("applied_rules") or [],
             scope=state.get("scope") or {},
             row_count=state.get("row_count"),

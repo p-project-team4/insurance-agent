@@ -1,0 +1,52 @@
+accident_count:
+  name: 보험 사고 건수
+  description: 대상자와 역할 조건에 해당하는 청구 기록에서 서로 다른 사고번호를 센다. 실제 물리적 사고 식별에는 한계가 있다. 월별 고유 사고 수를 더해 전체 기간 건수를 구할 수 없다.
+  entity: claim
+  calculation: {kind: aggregate, operation: count_distinct, attribute: accident_id}
+  unit: 건
+  default_time_dimension: accident_month
+  allowed_filters: [accident_month]
+  allowed_group_by: [accident_month]
+  null_policy: ignore
+  rule_refs: [distinguish_accident_claim, role_population]
+  status: active
+claim_count:
+  name: 보험금 청구 건수
+  description: 대상자와 역할 조건에 해당하는 고유 청구를 센다. 전체 기간 건수는 그 기간의 복합 식별자를 기준으로 계산한다.
+  entity: claim
+  calculation: {kind: aggregate, operation: count_distinct, attributes: [accident_id, claim_id]}
+  unit: 건
+  default_time_dimension: accident_month
+  allowed_filters: [accident_month]
+  allowed_group_by: [accident_month]
+  null_policy: ignore
+  rule_refs: [distinguish_accident_claim, distinguish_accident_and_claim_report_month, role_population]
+  status: active
+investigated_claim_count:
+  name: 지급조사 이력이 있는 청구 건수
+  description: 대상자와 역할에 해당하는 청구 중 조회 범위에 지급조사 표시가 있는 지급심사 기록이 하나 이상 연결된 고유 청구 수. 지급월 조건은 해당 기간의 심사 기록에 적용한다. 월별 고유 청구 수는 단순 합산할 수 없다.
+  entity: payment_review
+  calculation:
+    kind: aggregate
+    operation: count_distinct
+    attributes: [accident_id, claim_id]
+    conditions: [{attribute: investigation_flag, operator: eq, value: true}]
+  unit: 건
+  default_time_dimension: payment_month
+  allowed_filters: [accident_month, payment_month]
+  allowed_group_by: [accident_month, payment_month]
+  null_policy: ignore
+  rule_refs: [distinguish_investigation_fraud, distinguish_payment_and_investigation_month, role_population]
+  status: active
+paid_amount_sum:
+  name: 기록된 보험금 지급액 합계
+  description: 대상자와 역할 조건에 해당하는 청구에 연결된 지급상세 금액을 기록된 부호와 천원 단위 그대로 더한다. 완전히 같은 기록도 각각 포함한다. 빈 집합 또는 모든 금액이 결측인 경우 합계는 결측이다. 기록 금액이 0이라는 사실만으로 부지급을 판정할 수 없다.
+  entity: payment_detail
+  calculation: {kind: aggregate, operation: sum, attribute: paid_amount}
+  unit: 천원
+  default_time_dimension: payment_month
+  allowed_filters: [accident_month, payment_month]
+  allowed_group_by: [accident_month, payment_month]
+  null_policy: ignore
+  rule_refs: [payment_attribution_scope, role_population]
+  status: active

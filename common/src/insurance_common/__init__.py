@@ -10,8 +10,12 @@ from insurance_common.contracts import (
     Scope,
     Status,
 )
+from insurance_common.ir import Month, Period, QueryIR
 
 __all__ = [
+    "Month",
+    "Period",
+    "QueryIR",
     "RESPONSE_STATUSES",
     "EmptyReason",
     "EngineResult",

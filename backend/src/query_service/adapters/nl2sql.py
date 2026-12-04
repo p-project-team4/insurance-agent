@@ -1,7 +1,6 @@
 """nl2sql_core 엔진 어댑터 (골격): QueryEngine.run(ir, scope) → compile_ir → 실행기 → EngineResult.
 
-- Query IR: backend는 semantic_layer.models.QueryIR을 쓰고, nl2sql_core.contracts.QueryIR(사본)로
-  다시 검증해 넘긴다. 필드가 같아야 한다 (다르면 pydantic 오류 = 예외 → API ERROR).
+- Query IR: 공용 insurance_common.QueryIR을 그대로 컴파일러에 전달한다.
 - Scope: insurance_common.Scope → nl2sql_core.contracts.Scope (같은 필드 allowed_join_sns).
 - CompileError(status, reason_code, message) → EngineResult(status=RETRY/BLOCK/CLARIFY ...).
   RETRY는 그래프 retry 노드가 interpret로 돌려 재해석한다.
@@ -10,7 +9,7 @@
 nl2sql_core는 backend의 필수 의존성이 아니다 (pip install -e ../agent 를 해야 쓸 수 있다).
 그래서 import를 run() 안에서 한다.
 
-TODO(실행기): nl2sql_core에 실행기가 생기면 Executor 자리에 넣는다.
+TODO(통합): nl2sql_core.engine.run과 backend wiring을 연결한다.
   읽기 전용 역할 접속, statement_timeout, 행 수 상한(넘으면 truncated=True),
   실행 시간(elapsed_ms) 기록. 실행 오류는 예외로 올린다 (상태로 바꾸지 않는다).
 """
@@ -35,15 +34,13 @@ class Nl2SqlEngineAdapter:
         self.executor = executor
 
     def run(self, ir: QueryIR, scope: Scope) -> EngineResult:
-        from nl2sql_core.contracts import QueryIR as EngineIR
         from nl2sql_core.contracts import Scope as EngineScope
         from nl2sql_core.engine import CompileError, compile_ir
 
         ir_dump = ir.model_dump(mode="json")
-        engine_ir = EngineIR.model_validate(ir_dump)
         engine_scope = EngineScope(allowed_join_sns=scope.allowed_join_sns)
         try:
-            compiled = compile_ir(engine_ir, engine_scope)
+            compiled = compile_ir(ir, engine_scope)
         except CompileError as e:
             # nl2sql_core.Status(RETRY/BLOCK/CLARIFY) → 공용 EngineStatus (같은 문자열 값)
             return EngineResult(
