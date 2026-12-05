@@ -194,6 +194,9 @@ def compile_ir(ir: QueryIR, scope: Scope) -> CompiledQuery:
     if group_exprs:
         g = ", ".join(group_exprs)
         sql += f" GROUP BY {g} ORDER BY {g}"
+    else:
+        # 조건에 맞는 행이 0개이면 DB 가 0줄을 돌려준다 (합계 0·NULL 과 구분하려는 것)
+        sql += " HAVING COUNT(*) > 0"
 
     return CompiledQuery(
         sql=sql,

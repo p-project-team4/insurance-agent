@@ -130,12 +130,32 @@ def test_5_zero_rows_is_no_match_answer():
     assert r.row_count == 0 and r.rows == []
 
 
-@pytest.mark.parametrize("row", [(0,), (None,)])
-def test_5_aggregate_all_zero_or_null_is_no_match(row):
-    r = run(ir(), SCOPE, executor=FakeExecutor(QueryOutput(["claim_count"], [row])))
+def test_5a_aggregate_zero_rows_is_zero_with_no_match():
+    r = run(ir(), SCOPE, executor=FakeExecutor(QueryOutput(["claim_count"], [])))
     assert r.status == EngineStatus.EXECUTED and r.empty_reason == EmptyReason.NO_MATCH
-    assert r.rows == [[0]]
+    assert r.rows == [[0]] and r.row_count == 1
     assert "조건에 맞는 행이 없어 0으로 표시" in r.applied_rules
+
+
+def test_5b_row_with_zero_sum_stays_zero():
+    r = run(ir(), SCOPE, executor=FakeExecutor(QueryOutput(["claim_count"], [(0,)])))
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason is None
+    assert r.rows == [[0]]
+    assert "조건에 맞는 행이 없어 0으로 표시" not in r.applied_rules
+
+
+def test_5c_row_with_null_sum_stays_null():
+    r = run(ir(), SCOPE, executor=FakeExecutor(QueryOutput(["claim_count"], [(None,)])))
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason is None
+    assert r.rows == [[None]]
+    assert "조건에 맞는 행이 없어 0으로 표시" not in r.applied_rules
+
+
+def test_5d_grouped_zero_rows_stays_empty_list():
+    ex = FakeExecutor(QueryOutput(["accident_month", "claim_count"], []))
+    r = run(ir(group_by=["accident_month"]), SCOPE, executor=ex)
+    assert r.empty_reason == EmptyReason.NO_MATCH and r.rows == [] and r.row_count == 0
+    assert "조건에 맞는 행이 없어 0으로 표시" not in r.applied_rules
 
 
 def test_5_nonzero_aggregate_is_not_empty():

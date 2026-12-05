@@ -110,13 +110,12 @@ def run(ir: QueryIR, scope: Scope, *, executor: Executor | None = None) -> Engin
 
     rows = [list(r) for r in out.rows]
     empty: EmptyReason | None = None
-    aggregate = not ir.group_by and not ir.dimensions
     if not rows:
+        # 판단은 "DB 가 0줄을 줬는가" 하나뿐이다. 값이 0 이거나 NULL 이어도 행이 있으면 그대로 둔다.
         empty = EmptyReason.NO_MATCH
-    elif aggregate and len(rows) == 1 and all(v in (0, None) for v in rows[0]):
-        empty = EmptyReason.NO_MATCH
-        rows = [[0 for _ in rows[0]]]
-        rules.append(EMPTY_RULE)
+        if not ir.group_by and not ir.dimensions:
+            rows = [[0 for _ in (out.columns or q.columns)]]
+            rules.append(EMPTY_RULE)
 
     return _result(
         EngineStatus.EXECUTED,
