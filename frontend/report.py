@@ -14,6 +14,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from reason_codes import REASON_LABELS
+from semantic import engine_rules
 
 MAX_TABLE_ROWS = 20  # 보고서에 넣는 표 행 수 상한 (나머지는 "외 N건"으로 표시)
 
@@ -108,8 +109,9 @@ def _validation_text(validation) -> str:
 
 def _evidence_md(ev: dict, request_id: str | None) -> str:
     lines = []
-    if ev.get("applied_rules"):
-        lines.append("- 적용 기준: " + "; ".join(map(str, ev["applied_rules"])))
+    rules = engine_rules({"evidence": ev})  # 시맨틱 규칙 id는 빼고 문장만
+    if rules:
+        lines.append("- 적용 기준: " + "; ".join(map(str, rules)))
     scope = _scope_text(ev.get("scope"))
     if scope:
         lines.append("- 조회 범위: " + scope)

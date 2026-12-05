@@ -42,24 +42,25 @@ MOCK = {
             "row_count": 1,
             "validation": [_ok("요청 대상자 범위"), _ok("읽기 전용")],
             "sql": "SELECT claim_id, accident_ym, first_report_ym, region\nFROM claim\nWHERE person_id = :target AND line = 'AUTO';",
-            "query_ir": {"subject": "A", "role": "insured", "metrics": ["claim_count"], "dimensions": ["accident_month", "report_month", "region"], "period": None, "group_by": []},
+            "query_ir": {"subject": "A", "role": "insured", "metrics": ["claim_count"], "dimensions": [], "period": None, "group_by": []},
         },
     },
     "지급은 어떻게 나갔어": {
         "status": "ANSWER",
-        "answer": "지급은 3회 나갔고, 대인 2회와 대물 1회입니다. 2024년 4월부터 6월까지 매달 1회씩 지급되었습니다.",
+        "answer": "2024년 4월부터 6월까지 매달 1회씩 지급되었고, 지급액 합계는 2,450천원입니다.",
         "table": {
-            "columns": ["지급월", "지급사유", "지급액(천원)"],
-            "rows": [["202404", "대인", 1200], ["202405", "대물", 800], ["202406", "대인", 450]],
+            "columns": ["지급월", "지급액(천원)"],
+            "rows": [["202404", 1200], ["202405", 800], ["202406", 450]],
         },
         "evidence": {
-            "applied_rules": ["지급 건 단위로 집계(상세 행과 섞지 않음)", "금액 천원 단위"],
+            "applied_rules": ["지급 건 단위로 집계(상세 행과 섞지 않음)", "금액 천원 단위",
+                              "payment_attribution_scope", "role_population", "subject_matches_target"],  # 백엔드처럼 규칙 id가 섞여 옴
             "scope": CLAIM_SCOPE,
             "row_count": 3,
             "validation": [_ok("조인 키 전체 사용"), _ok("행 불어남 없음")],
-            "sql": "SELECT pay_ym, pay_reason, SUM(amount)\nFROM payment_detail\nWHERE claim_id = :claim\nGROUP BY pay_ym, pay_reason;",
-            "query_ir": {"subject": "A", "role": "insured", "metrics": ["paid_amount_sum"], "dimensions": [], "period": {"start": "2024-04", "end": "2024-06", "date_type": "payment_month"}, "group_by": ["payment_month", "payment_reason"]},
-            "semantic": {"semantic_rules": ["payment_attribution_scope", "distinguish_payment_and_investigation_month"], "default_rules": [], "constraint_rules": ["subject_matches_target", "period_required", "metric_dimension_compatibility", "metric_combination_compatibility", "supported_catalog_ids"], "time_basis": "previous_ir"},
+            "sql": "SELECT pay_ym, SUM(amount)\nFROM payment_detail\nWHERE claim_id = :claim\nGROUP BY pay_ym;",
+            "query_ir": {"subject": "A", "role": "insured", "metrics": ["paid_amount_sum"], "dimensions": [], "period": {"start": "2024-04", "end": "2024-06", "date_type": "payment_month"}, "group_by": ["payment_month"]},
+            "semantic": {"semantic_rules": ["payment_attribution_scope", "role_population"], "default_rules": [], "constraint_rules": ["subject_matches_target", "period_required", "metric_dimension_compatibility", "metric_combination_compatibility", "supported_catalog_ids"], "time_basis": "previous_ir"},
         },
     },
     "그래서 총 얼마 받은 거야": {
@@ -111,16 +112,16 @@ MOCK = {
     # ---------- S2. 반복 사고와 역할 교차 ----------
     "A 최근 사고 몇 건이야": {
         "status": "ANSWER",
-        "answer": f"최근 1년({PERIOD}) 기준, A가 피보험자인 사고는 3건(청구 4건)입니다. A가 피해자로 나온 사고는 1건으로 따로 표시했습니다.",
+        "answer": f"최근 1년({PERIOD}) 기준, A가 피보험자인 사고는 3건(청구 4건)입니다.",
         "table": {
-            "columns": ["A의 역할", "사고 건수", "청구 건수"],
-            "rows": [["피보험자", 3, 4], ["피해자", 1, 1]],
+            "columns": ["사고 건수", "청구 건수"],
+            "rows": [[3, 4]],
         },
         "evidence": {
             "applied_rules": ["'최근'은 데이터 마지막 월 기준 1년", "사고 건수와 청구 건수를 함께 표시"],
             "scope": {"요청 대상자": "A", "기간": PERIOD},
-            "row_count": 5,
-            "query_ir": {"subject": "A", "role": None, "metrics": ["accident_count", "claim_count"], "dimensions": [], "period": {"start": "2024-01", "end": "2024-12", "date_type": "accident_month"}, "group_by": []},
+            "row_count": 1,
+            "query_ir": {"subject": "A", "role": "insured", "metrics": ["accident_count", "claim_count"], "dimensions": [], "period": {"start": "2024-01", "end": "2024-12", "date_type": "accident_month"}, "group_by": []},
             "semantic": {"semantic_rules": ["distinguish_accident_claim", "role_population"], "default_rules": ["default_time_dimension", "relative_time_reference"], "constraint_rules": ["subject_matches_target", "period_required", "metric_dimension_compatibility", "metric_combination_compatibility", "supported_catalog_ids"], "time_basis": "data_reference_month=2024-12"},
             "validation": [_ok("기준 시점이 오늘 날짜가 아님"), _ok("청구 단위 중복 제거")],
         },

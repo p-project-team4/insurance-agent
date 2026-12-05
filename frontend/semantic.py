@@ -1,7 +1,7 @@
 """조회 근거: 시맨틱 레이어가 보고한 해석 근거(evidence.semantic)와 Query IR을 사람이 읽는 말로 바꾼다.
 
 evidence.semantic (백엔드 contracts.SemanticEvidence):
-- semantic_rules:   참고한 업무 의미 규칙 id
+- semantic_rules:   해석할 때 참고한 업무 규칙 id (준수 여부를 검증한 것은 아님)
 - default_rules:    적용된 기본 해석 규칙 id
 - constraint_rules: 통과한 제약 조건 검사 id
 - time_basis:       기간 해석 기준 ("explicit", "previous_ir", "data_reference_month=2020-06", "current_date=…")
@@ -11,6 +11,10 @@ evidence.semantic (백엔드 contracts.SemanticEvidence):
 """
 
 from __future__ import annotations
+
+REFERENCED = "해석 시 참고한 업무 규칙"
+PASSED = "해석 제약 조건 통과"
+REFERENCED_NOTE = "해석할 때 참고한 규칙이며, 준수 여부를 검증한 결과는 아닙니다."
 
 # ---------- 카탈로그 이름 (insurance_catalog 기준) ----------
 
@@ -43,7 +47,7 @@ DEFAULT_RULES = {
 }
 CONSTRAINT_RULES = {
     "subject_matches_target": "조사 대상 일치",
-    "period_required": "유효한 조회 기간",
+    "period_required": "조회 기간 해석 완료",
     "metric_dimension_compatibility": "지표와 기간·묶음 기준 호환",
     "metric_combination_compatibility": "지원하는 지표 조합",
     "supported_catalog_ids": "지원하는 지표 및 차원",
@@ -67,7 +71,7 @@ def time_basis_text(basis: str | None, period: dict | None = None) -> str | None
     if basis == "explicit":
         return "질문에 기간이 명시되어 그대로 사용"
     if basis == "previous_ir":
-        return "이전 질문의 조회 기간을 이어받음"
+        return "마지막 성공 조회의 기간을 이어받음"
     if basis.startswith("data_reference_month="):
         month = _ym(basis.split("=", 1)[1])
         return f"데이터 기준월({month})을 기준으로 계산"
@@ -87,8 +91,20 @@ def semantic_evidence(resp: dict) -> dict:
     }
 
 
+def ir_dimensions(ir) -> list[str]:
+    """집계 차원: group_by와 dimensions를 합친 것 (순서 유지, 중복 제거). 시맨틱 레이어도 둘을 함께 집계 차원으로 본다."""
+    if not isinstance(ir, dict):
+        return []
+    out = []
+    for key in ("group_by", "dimensions"):
+        vals = ir.get(key)
+        if isinstance(vals, list):
+            out += [str(v) for v in vals]
+    return list(dict.fromkeys(out))
+
+
 def query_conditions(resp: dict) -> list[tuple[str, str]]:
-    """해석된 조회 조건: [("조사 대상", "A (피보험자)"), ("조회 지표", …), ("조회 기간", …), ("집계 기준", …), ("묶는 기준", …), ("기간 해석", …)].
+    """해석된 조회 조건: [("조사 대상", "A (피보험자)"), ("조회 지표", …), ("조회 기간", …), ("기간 기준", …), ("묶는 기준", …), ("기간 해석", …)].
     Query IR이 없으면 기간 해석만 (있을 때)."""
     ir = (resp.get("evidence") or {}).get("query_ir")
     sem = semantic_evidence(resp)
@@ -103,11 +119,12 @@ def query_conditions(resp: dict) -> list[tuple[str, str]]:
         if period and period.get("start"):
             out.append(("조회 기간", f"{_ym(period['start'])} ~ {_ym(period.get('end'))}"))
             if period.get("date_type"):
-                out.append(("집계 기준", DIMENSION_NAMES.get(period["date_type"], period["date_type"])))
+                out.append(("기간 기준", DIMENSION_NAMES.get(period["date_type"], period["date_type"])))
         else:
             out.append(("조회 기간", "지정 없음"))
-        if ir.get("group_by"):
-            out.append(("묶는 기준", _names(ir["group_by"], DIMENSION_NAMES)))
+        dims = ir_dimensions(ir)
+        if dims:
+            out.append(("묶는 기준", _names(dims, DIMENSION_NAMES)))
     basis = time_basis_text(sem["time_basis"], period)
     if basis:
         out.append(("기간 해석", basis))
@@ -115,11 +132,21 @@ def query_conditions(resp: dict) -> list[tuple[str, str]]:
 
 
 def applied_rules(resp: dict) -> dict:
-    """적용된 해석 규칙: {"업무 의미 규칙": [문장], "기본 적용 조건": [문장], "제약 조건 검증": [이름]}. 빈 묶음은 뺀다."""
+    """해석 규칙: {"해석 시 참고한 업무 규칙": [문장], "기본 적용 조건": [문장], "해석 제약 조건 통과": [이름]}. 빈 묶음은 뺀다."""
     sem = semantic_evidence(resp)
     groups = {
-        "업무 의미 규칙": [SEMANTIC_RULES.get(r, r) for r in sem["semantic_rules"]],
+        REFERENCED: [SEMANTIC_RULES.get(r, r) for r in sem["semantic_rules"]],
         "기본 적용 조건": [DEFAULT_RULES.get(r, r) for r in sem["default_rules"]],
-        "제약 조건 검증": [CONSTRAINT_RULES.get(r, r) for r in sem["constraint_rules"]],
+        PASSED: [CONSTRAINT_RULES.get(r, r) for r in sem["constraint_rules"]],
     }
     return {k: v for k, v in groups.items() if v}
+
+
+def engine_rules(resp: dict) -> list[str]:
+    """'적용한 기준'에 보여줄 문장. 백엔드 applied_rules에는 시맨틱 규칙 id가 섞여 오므로,
+    위 해석 규칙에서 이미 보여준 id(와 카탈로그에 있는 규칙 id)는 뺀다."""
+    sem = semantic_evidence(resp)
+    shown = {*sem["semantic_rules"], *sem["default_rules"], *sem["constraint_rules"],
+             *SEMANTIC_RULES, *DEFAULT_RULES, *CONSTRAINT_RULES}
+    rules = (resp.get("evidence") or {}).get("applied_rules") or []
+    return [r for r in rules if r not in shown]

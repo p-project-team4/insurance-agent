@@ -13,6 +13,7 @@ import streamlit as st
 from client import API_URL, QUESTION_MAX_LEN, ask, new_session_id
 from mock_data import example_questions, is_valid_target
 from reason_codes import reason_label
+from semantic import engine_rules
 from views import link_rows, result_views, timeline_events, timeline_legend
 from workbench import render_history, render_pipeline, render_query_basis, render_request_bar
 from ui_extras import (clear_report, init_report_state, render_add_to_report,
@@ -237,9 +238,10 @@ def render_evidence(resp: dict):
     render_pipeline(resp)
     render_query_basis(resp)
 
-    if ev["applied_rules"]:
+    rules = engine_rules(resp)  # 해석 규칙에서 보여준 시맨틱 규칙 id는 중복 표시하지 않음
+    if rules:
         st.markdown("**적용한 기준**")
-        for rule in ev["applied_rules"]:
+        for rule in rules:
             st.markdown(f"- {rule}")
     if ev["scope"]:
         st.markdown("**조회 범위**")

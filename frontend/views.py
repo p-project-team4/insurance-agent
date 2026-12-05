@@ -1,7 +1,7 @@
 """결과를 어떤 탭(표 / 타임라인 / 연결 표)으로 보여줄지 정하고, 표시용 값을 만든다.
 
 백엔드 응답 형식은 바꾸지 않는다. 이미 오는 값만 쓴다.
-- 타임라인: evidence.query_ir.group_by에 월 차원(id가 `_month`로 끝남)이 있고,
+- 타임라인: evidence.query_ir.group_by·dimensions에 월 차원(id가 `_month`로 끝남)이 있고,
   표에 서로 다른 달이 2개 이상일 때. 월 단위로 묶은 조회라는 시스템의 해석을 그대로 따른다.
 - 연결 표: 표에 가명 ID 열과 역할 열이 함께 있을 때 (S2 연루자 연결).
   엔진이 연결 조회를 지원하면 Query IR 기준으로 바꾼다.
@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import re
+
+from semantic import ir_dimensions
 
 _MONTH_VALUE = re.compile(r"^\d{4}(0[1-9]|1[0-2])$")  # "YYYYMM" (월 01~12)
 
@@ -33,8 +35,7 @@ def month_column(table: dict | None) -> int | None:
 
 def has_timeline(resp: dict) -> bool:
     ir = (resp.get("evidence") or {}).get("query_ir") or {}
-    group_by = ir.get("group_by") if isinstance(ir, dict) else None
-    if not isinstance(group_by, list) or not any(str(g).endswith("_month") for g in group_by):
+    if not any(d.endswith("_month") for d in ir_dimensions(ir)):
         return False
     table = resp.get("table")
     col = month_column(table)

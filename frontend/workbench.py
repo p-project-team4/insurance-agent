@@ -10,7 +10,7 @@ from typing import Callable
 import streamlit as st
 
 from reason_codes import reason_label
-from semantic import applied_rules, query_conditions, semantic_evidence
+from semantic import PASSED, REFERENCED, REFERENCED_NOTE, applied_rules, query_conditions, semantic_evidence
 from views import STAGES, history_rows, pipeline_stages
 
 STATUS_KO = {"ANSWER": "답변", "CLARIFY": "재질문", "BLOCK": "차단", "ABSTAIN": "보류", "ERROR": "오류"}
@@ -83,7 +83,7 @@ def render_pipeline(resp: dict) -> None:
 
 
 def render_query_basis(resp: dict) -> None:
-    """조회 근거: 해석된 조회 조건과 적용된 해석 규칙을 먼저 보여주고, 규칙 id는 펼쳐서 확인."""
+    """조회 근거: 해석된 조회 조건과 해석 규칙을 먼저 보여주고, 규칙 id는 펼쳐서 확인."""
     conditions = query_conditions(resp)
     rules = applied_rules(resp)
     if not conditions and not rules:
@@ -92,18 +92,18 @@ def render_query_basis(resp: dict) -> None:
         st.markdown("**해석된 조회 조건**")
         st.markdown("\n".join(f"| {k} | {v} |" for k, v in [("항목", "내용"), ("---", "---")] + conditions))
     if rules:
-        st.markdown("**적용된 해석 규칙**")
+        st.markdown("**해석 규칙**")
         for group, lines in rules.items():
-            st.caption(group)
-            if group == "제약 조건 검증":
+            st.caption(f"{group} · {REFERENCED_NOTE}" if group == REFERENCED else group)
+            if group == PASSED:
                 st.markdown("  \n".join(f":green[✓] {line}" for line in lines))  # 한 줄에 하나씩
             else:
                 st.markdown("\n".join(f"- {line}" for line in lines))
     sem = semantic_evidence(resp)
     if any(sem[k] for k in ("semantic_rules", "default_rules", "constraint_rules")) or sem["time_basis"]:
         with st.expander("상세 규칙 ID 보기"):
-            for label, key in (("업무 의미 규칙", "semantic_rules"), ("기본 적용 조건", "default_rules"),
-                               ("제약 조건 검증", "constraint_rules")):
+            for label, key in ((REFERENCED, "semantic_rules"), ("기본 적용 조건", "default_rules"),
+                               (PASSED, "constraint_rules")):
                 if sem[key]:
                     st.markdown(f"{label}: " + ", ".join(f"`{r}`" for r in sem[key]))
             if sem["time_basis"]:
