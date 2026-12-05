@@ -128,11 +128,11 @@ Semantic RETRY와 Engine·결과 검증 실패는 턴당 최대 2회의 재시�
 | --- | --- |
 | `QUERY_SERVICE_INTERPRETER` | `mock`(기본, LLM 호출 없음) 또는 `claude` |
 | `QUERY_SERVICE_CLAUDE_MODEL` | `claude`일 때 모델 ID (없으면 `ANTHROPIC_MODEL`). 키는 `ANTHROPIC_API_KEY` |
+| `QUERY_SERVICE_JUDGE` | `off`(기본, B1: interpret → engine) 또는 `claude`(B2: interpret → judge → engine, `QUERY_SERVICE_MOCK_DATA_ONLY=true` 필요) |
+| `QUERY_SERVICE_JUDGE_MODEL` | Judge 모델 ID (없으면 `QUERY_SERVICE_CLAUDE_MODEL`, `ANTHROPIC_MODEL` 순) |
 | `QUERY_SERVICE_MOCK_DATA_ONLY` | 모의 데이터 전용 배포에서 `true`로 설정해야 Claude 호출 가능 |
 | `QUERY_SERVICE_ENGINE` | `mock`(기본, DB 없음) 또는 `nl2sql`(실제 엔진 + PostgreSQL 읽기 전용 계정) |
 | `QUERY_SERVICE_DB_CONNECT_TIMEOUT` | `nl2sql`일 때 DB 접속 대기 시간(초, 기본 5) |
-| `QUERY_SERVICE_JUDGE` | `off`(기본, B1: interpret → engine) 또는 `claude`(B2: interpret → judge → engine, `QUERY_SERVICE_MOCK_DATA_ONLY=true` 필요) |
-| `QUERY_SERVICE_JUDGE_MODEL` | Judge 모델 ID (없으면 `QUERY_SERVICE_CLAUDE_MODEL`, `ANTHROPIC_MODEL` 순) |
 
 승인된 번들에서 자유로운 모의 질문, 같은 대상의 후속 질문 및 동적 재해석을 지원한다. 실제 개인정보·기관 원본 자료·물리 매핑을 포함한 환경에서는 Claude 모드를 사용하지 않는다.
 
