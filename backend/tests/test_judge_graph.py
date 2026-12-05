@@ -178,8 +178,28 @@ def test_judge_claude_needs_model(monkeypatch: pytest.MonkeyPatch) -> None:
         wiring.default_components()
 
 
+def test_judge_claude_needs_claude_interpreter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """해석기가 mock(로컬)이면 Judge만 질문을 밖으로 보내지 않도록 막는다."""
+    monkeypatch.setenv(wiring.JUDGE_ENV, "claude")
+    monkeypatch.setenv("QUERY_SERVICE_JUDGE_MODEL", "test-model")
+    monkeypatch.setenv("QUERY_SERVICE_MOCK_DATA_ONLY", "true")
+    monkeypatch.delenv(wiring.INTERPRETER_ENV, raising=False)
+    with pytest.raises(ValueError, match=wiring.INTERPRETER_ENV):
+        wiring.default_components()
+
+
+def test_judge_record_has_no_free_text_reason() -> None:
+    """감사 로그에 남는 판정 기록에는 Judge의 이유 문장을 넣지 않는다."""
+    service = make_service(FakeJudge(RETRY, PASS))
+    ask(service)
+    for record in state_of(service)["judge"]:
+        assert set(record) == {"query_ir", "action", "error_types"}
+
+
 def test_judge_claude_needs_mock_data_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(wiring.JUDGE_ENV, "claude")
+    monkeypatch.setenv(wiring.INTERPRETER_ENV, "claude")
+    monkeypatch.setenv("QUERY_SERVICE_CLAUDE_MODEL", "test-model")
     monkeypatch.setenv("QUERY_SERVICE_JUDGE_MODEL", "test-model")
     monkeypatch.delenv("QUERY_SERVICE_MOCK_DATA_ONLY", raising=False)
     with pytest.raises(ValueError, match="모의 데이터"):

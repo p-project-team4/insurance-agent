@@ -185,11 +185,12 @@ def make_nodes(
             QueryIR.model_validate(state["query_ir"]),
             QueryIR.model_validate(prev) if prev else None,
         )
+        # 감사 로그용 기록. Judge가 쓴 이유 문장은 질문을 그대로 옮길 수 있어서 남기지 않는다
+        # (감사 로그는 question 필드만 마스킹한다, #52 리뷰). 판정 종류와 오류 종류만 남긴다.
         record = {
             "query_ir": state["query_ir"],  # 판정한 IR (응답에서 비워도 로그에는 남는다)
             "action": d.action,
             "error_types": list(d.error_types),
-            "message": d.message,
         }
         update: dict[str, Any] = {"judge": [*state.get("judge", []), record]}
         if d.action == "PASS":

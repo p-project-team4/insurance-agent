@@ -104,7 +104,7 @@ class GraphState(TypedDict, total=False):
     failure: dict[str, str] | None  # 이번 시도의 실패 {"stage", "code", "message"}
 
     # ---- LLM Judge (judge 노드가 켜져 있을 때만 채움, #26)
-    # 시도마다 판정 {"query_ir", "action", "error_types", "message"}를 쌓는다.
+    # 시도마다 판정 {"query_ir", "action", "error_types"}를 쌓는다.
     # 평가 하네스(#28)에서 Judge 판정을 집계할 때 쓴다.
     judge: list[dict[str, Any]]
 
