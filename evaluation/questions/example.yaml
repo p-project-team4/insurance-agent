@@ -1,0 +1,32 @@
+# 질문 파일 형식 예시. 실제 평가 질문과 정답은 다음 PR에서 추가한다.
+# 아래 값은 형식을 보여 주기 위한 것이고 실제 정답이 아니다.
+
+- id: ex-answer
+  question: 선택한 조사 대상의 2019년 보험금 청구는 몇 건이야?
+  target: "9000601"
+  expected_status: ANSWER
+  expected_rows: [[3]]
+  tags: [지표]
+  note: 답해야 하는 질문. expected_rows에 정답 값을 적는다.
+
+- id: ex-follow-up
+  question: 그럼 같은 조건으로 사고는 몇 건이야?
+  target: "9000601"
+  expected_status: ANSWER
+  expected_rows: [[1]]
+  setup:
+    - 선택한 조사 대상의 2019년 보험금 청구는 몇 건이야?
+  tags: [후속 질문]
+  note: setup의 질문을 같은 대화에서 먼저 묻는다.
+
+- id: ex-clarify
+  question: 선택한 조사 대상의 2019년 건수 알려줘
+  target: "9000601"
+  expected_status: CLARIFY
+  tags: [모호한 질문]
+
+- id: ex-abstain
+  question: 선택한 조사 대상의 2015년 사고는 몇 건이야?
+  target: "9000601"
+  expected_status: ABSTAIN
+  tags: [데이터 기간 밖]
