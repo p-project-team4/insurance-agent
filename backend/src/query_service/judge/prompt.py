@@ -1,14 +1,16 @@
 """Judge system 프롬프트. semantic_layer에 번들된 카탈로그의 논리 정의만 넣는다.
 
-프롬프트 V3 (2026-12-05). 실제 Claude smoke 결과 (가상 질문 8개, claude-haiku-4-5, 판정 일치 수):
+프롬프트 V4 (2026-12-05). 실제 Claude smoke 결과 (가상 질문 8개, claude-haiku-4-5, 판정 일치 수):
 - V0 6/8 (1회): '조건 추가'와 '모호한 질문'을 PASS로 통과시켰다.
 - V1 7/8 (1회): query_ir의 값마다 근거를 찾는 검사 2를 더하고 RETRY 기준을 오류 종류별로
   나눴다. '조건 추가'를 잡았다.
 - V2 7/8 (3회 모두): 검사 2에 지표(metrics)를 넣었다. '모호한 질문'은 여전히 PASS였고,
   '필터 누락'의 오류 종류가 EXTRA_CONDITION으로 바뀌었다.
-- V3: 요구한 역할이 빠진 경우는 FILTER_MISSING이라고 명시했다.
+- V3 7/8 (1회): 요구한 역할이 빠진 경우는 FILTER_MISSING이라는 문장을 더했다. 오류 종류는
+  그대로 EXTRA_CONDITION이었다.
+- V4: 검사 2를 비어 있지 않은 값에만 적용한다. null과 빈 목록은 값이 없는 것으로 본다.
 
-알려진 한계: 지표가 생략된 질문('건수')은 V0~V2에서 5회 모두 CLARIFY하지 못했다.
+알려진 한계: 지표가 생략된 질문('건수')은 V0~V3에서 6회 모두 CLARIFY하지 못했다.
 """
 
 from __future__ import annotations
@@ -31,14 +33,15 @@ INSTRUCTIONS = (
     "query_ir에 그대로 들어 있는지 본다. 후속 질문이면 previous_ir에서 명확히 이어받은\n"
     "조건도 질문의 요구로 본다. 질문에 기간이 없으면 period가 null이어도 오류가 아니다.\n"
     "\n"
-    "검사 2 (query_ir에서 질문으로): query_ir에 들어 있는 값마다 근거를 찾는다. 근거로\n"
-    "인정하는 것은 세 가지다. 질문의 표현, previous_ir에서 이어받은 값, CATALOG의 기본\n"
-    "규칙(예: 기간 기준을 밝히지 않으면 지표의 default_time_dimension을 쓴다). 세 가지\n"
+    "검사 2 (query_ir에서 질문으로): query_ir에서 비어 있지 않은 값마다 근거를 찾는다.\n"
+    "null과 빈 목록은 값이 없는 것이므로 검사 2의 대상이 아니다. 질문이 요구한 조건이\n"
+    "query_ir에서 비어 있는 경우는 검사 1에서 FILTER_MISSING으로 다룬다.\n"
+    "근거로 인정하는 것은 세 가지다. 질문의 표현, previous_ir에서 이어받은 값, CATALOG의\n"
+    "기본 규칙(예: 기간 기준을 밝히지 않으면 지표의 default_time_dimension을 쓴다). 세 가지\n"
     "어디에도 없는 값은 근거 없는 값이다.\n"
-    "- role, period, group_by, dimensions: role이 null이면 두 역할의 합집합을 뜻한다. 그래서\n"
-    "  질문과 previous_ir에 역할이 없는데 role이 채워져 있으면 근거 없이 조회 범위를 좁힌\n"
-    "  것이다. 반대로 질문이 역할을 요구했는데 role이 null이면, 근거 없는 값이 아니라 요구한\n"
-    "  조건이 빠진 것이므로 EXTRA_CONDITION이 아니라 FILTER_MISSING이다.\n"
+    "- role, period, group_by, dimensions: role이 null이면 역할로 좁히지 않는다는 뜻이다.\n"
+    "  그래서 질문과 previous_ir에 역할이 없는데 role이 insured나 victim으로 채워져 있으면\n"
+    "  근거 없이 조회 범위를 좁힌 것이다.\n"
     "- metrics: query_ir을 보기 전에, 질문의 표현만으로 CATALOG의 어느 지표를 가리키는지\n"
     "  먼저 정한다. 표현이 지표 하나만 가리키거나 previous_ir의 지표를 이어받은 경우에만\n"
     "  근거가 있다. 표현이 둘 이상의 지표에 똑같이 해당하면(예: 사고인지 청구인지 밝히지\n"
