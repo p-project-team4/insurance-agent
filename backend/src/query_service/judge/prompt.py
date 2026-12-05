@@ -8,9 +8,13 @@
   '필터 누락'의 오류 종류가 EXTRA_CONDITION으로 바뀌었다.
 - V3 7/8 (1회): 요구한 역할이 빠진 경우는 FILTER_MISSING이라는 문장을 더했다. 오류 종류는
   그대로 EXTRA_CONDITION이었다.
-- V4: 검사 2를 비어 있지 않은 값에만 적용한다. null과 빈 목록은 값이 없는 것으로 본다.
+- V4 7/8 (1회): 검사 2를 비어 있지 않은 값에만 적용했다. null과 빈 목록은 값이 없는 것으로
+  본다. '필터 누락'의 오류 종류는 그대로 EXTRA_CONDITION이었다.
 
-알려진 한계: 지표가 생략된 질문('건수')은 V0~V3에서 6회 모두 CLARIFY하지 못했다.
+알려진 한계. 프롬프트 수정은 V4에서 멈췄고, 평가 하네스(#28)에서 사례를 늘려 측정한다.
+1. 지표가 생략된 질문('건수')은 V0~V4에서 7회 모두 CLARIFY하지 못하고 PASS했다.
+2. 질문이 요구한 역할이 query_ir에서 빠진 경우, V2~V4에서 5회 모두 판정(RETRY)은 맞았지만
+   오류 종류를 FILTER_MISSING이 아니라 EXTRA_CONDITION으로 골랐다.
 """
 
 from __future__ import annotations
