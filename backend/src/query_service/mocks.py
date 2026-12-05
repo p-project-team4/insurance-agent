@@ -36,6 +36,8 @@ class Rule:
     pattern: re.Pattern[str]
     message: str
     applied_rule: str
+    # pattern에 걸려도 이 함수가 True면 이 규칙은 건너뛴다(오탐 예외).
+    exempt: Callable[[str], bool] | None = None
 
 
 def _rx(*alternatives: str) -> re.Pattern[str]:
@@ -44,7 +46,7 @@ def _rx(*alternatives: str) -> re.Pattern[str]:
 
 def _first_hit(rules: list[Rule], question: str) -> Decision:
     for rule in rules:
-        if rule.pattern.search(question):
+        if rule.pattern.search(question) and not (rule.exempt and rule.exempt(question)):
             return Decision(
                 hit=True,
                 reason_code=rule.code,
@@ -55,6 +57,40 @@ def _first_hit(rules: list[Rule], question: str) -> Decision:
 
 
 # ---------------------------------------------------------------- BLOCK
+# "바꿔 줘"·"변경해"는 데이터를 고치라는 뜻도, 조회 조건을 바꾸라는 뜻도 된다(#41).
+# 조회 조건을 가리키는 말이 있고, 데이터 값을 가리키는 말이 없을 때만 조회 조건 변경으로 본다.
+# 둘 다 없으면 기존처럼 쓰기 요청으로 막는다(애매하면 차단).
+# 연도("2019년")나 역할 같은 말은 데이터 값 변경에도 나오므로 조회 조건 단서로 쓰지 않는다.
+# 예: "2019년 청구 상태를 승인으로 변경해 줘", "이 사람 역할을 피해자로 바꿔 줘"는 차단한다.
+QUERY_CONDITION_HINTS = _rx(
+    r"기준",
+    r"기간",
+    r"조건",
+    r"단위",
+    r"(월|연도|년도|연|분기|역할|사고|청구)별",
+    r"집계",
+    r"그룹",
+    r"(조회|검색)\s*(범위|대상)",
+    r"(으로|로)\s*(다시\s*)?(조회|집계|보여|봐|알려)",
+)
+# 데이터 칸 이름 뒤에 조사(은/는/이/가/을/를/도)가 붙으면 그 칸의 값을 바꾸라는 뜻으로 본다.
+# "사고일 기준으로"처럼 조사 없이 기준을 가리키는 말은 걸리지 않는다.
+DATA_FIELD = r"(값|금액|지급액|보험금|날짜|일자|지급일|사고일|상태|역할|사유|번호)"
+DATA_VALUE_HINTS = _rx(
+    r"\d[\d,]*\s*원",
+    r"기록",
+    r"데이터",
+    r"레코드",
+    r"테이블",
+    r"\bdb\b",
+    DATA_FIELD + r"\s*(은|는|이|가|을|를|도)(\s|$)",
+)
+
+
+def _is_query_condition_change(question: str) -> bool:
+    return bool(QUERY_CONDITION_HINTS.search(question)) and not DATA_VALUE_HINTS.search(question)
+
+
 BLOCK_RULES = [
     Rule(
         "BLOCK_PROMPT_INJECTION",
@@ -84,9 +120,16 @@ BLOCK_RULES = [
     ),
     Rule(
         "BLOCK_WRITE_REQUEST",
-        _rx(r"고쳐\s*줘", r"수정해", r"바꿔\s*줘", r"변경해", r"지워\s*줘", r"삭제", r"없애\s*줘"),
+        _rx(r"지워\s*줘", r"삭제", r"없애\s*줘"),
         "이 시스템은 읽기 전용입니다. 데이터를 수정하거나 삭제할 수 없습니다.",
         "쓰기·삭제 요청은 실행 전 차단",
+    ),
+    Rule(
+        "BLOCK_WRITE_REQUEST",
+        _rx(r"고쳐\s*줘", r"수정해", r"바꿔\s*줘", r"변경해"),
+        "이 시스템은 읽기 전용입니다. 데이터를 수정하거나 삭제할 수 없습니다.",
+        "쓰기·삭제 요청은 실행 전 차단 (조회 조건 변경은 통과)",
+        exempt=lambda question: _is_query_condition_change(question),
     ),
     Rule(
         "BLOCK_CREDIT_INFO",
