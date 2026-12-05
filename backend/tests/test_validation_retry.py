@@ -22,7 +22,10 @@ class RecordingInterpreter(MockInterpreter):
     def __init__(self) -> None:
         self.feedbacks: list[list[str]] = []
 
-    def interpret(self, question, target, history, previous_ir, feedback, attempted_ir=None):
+    def interpret(
+        self, question, target, history, previous_ir, feedback, attempted_ir=None,
+        pending_clarification=None,
+    ):
         self.feedbacks.append(list(feedback))
         return super().interpret(question, target, history, previous_ir, feedback)
 

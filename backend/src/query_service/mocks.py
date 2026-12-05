@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from insurance_common import Period
+from semantic_layer.clarification import PendingClarification
 
 from query_service import config
 from query_service.contracts import EmptyReason, InternalStatus
@@ -273,6 +274,7 @@ class MockInterpreter:
         previous_ir: QueryIR | None,
         feedback: list[str],
         attempted_ir: QueryIR | None = None,
+        pending_clarification: PendingClarification | None = None,
     ) -> Interpretation:
         ir = QueryIR(subject=str(mock_join_sn(target)), metrics=[MOCK_METRIC], period=MOCK_PERIOD)
         return Interpretation(

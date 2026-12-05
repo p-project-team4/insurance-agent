@@ -53,6 +53,7 @@ def test_resolved_becomes_query_ir() -> None:
     assert result.semantic.time_basis
     assert fake.requests[0] == {
         "question": "청구 몇 건이야",
+        "pending_clarification": None,
         "target_id": "101",
         "data_reference_month": "2020-06",  # config.DATA_END
         "previous_ir": None,

@@ -1,7 +1,7 @@
 """LangGraph State 정의와 로그 필드.
 
 State는 두 부분으로 나뉜다.
-- 대화 단위(세션 내내 유지): session_id, history, previous_ir
+- 대화 단위(세션 내내 유지): session_id, history, context_target, previous_ir, pending_clarification
 - 턴 단위(질문마다 새로 시작): 나머지 전부. new_turn_state()로 매번 초기화한다.
 
 체크포인터가 session_id(thread_id)별로 State를 저장하므로, 턴 단위 필드를 초기화하지 않으면
@@ -50,6 +50,7 @@ class Turn(TypedDict):
     """history에 쌓는 이전 턴 요약. 후속 질문 해석(맥락 잇기)에 쓴다."""
 
     question: str
+    target: str | None
     status: str
     reason_code: str | None
     query_ir: dict[str, Any] | None
@@ -62,6 +63,9 @@ class GraphState(TypedDict, total=False):
     # 마지막으로 답한(ANSWER) 턴의 Query IR. 다음 턴 interpret에 previous_ir로 넘긴다.
     # new_turn_state()가 건드리지 않으므로 체크포인터에 세션별로 남는다.
     previous_ir: dict[str, Any] | None
+
+    pending_clarification: dict[str, Any] | None
+    context_target: str | None
 
     # ---- 턴 입력
     request_id: str
@@ -78,6 +82,10 @@ class GraphState(TypedDict, total=False):
     clarify_options: list[str]
 
     # ---- 해석 결과 (interpret 노드가 채움, query_ir는 아래 조회 결과와 같이 씀)
+    requires_input: bool
+    pending_conditions: dict[str, Any] | None
+    detected_clarification: dict[str, Any] | None
+    fresh_question: bool
     semantic: dict[str, Any] | None
     interpret_rules: list[str]  # 해석 단계에서 적용한 규칙 (engine 규칙 앞에 붙인다)
 
@@ -122,6 +130,8 @@ def new_turn_state(session_id: str, question: str, target: str | None, turn: int
     """
     return {
         "session_id": session_id,
+        "fresh_question": False,
+        "detected_clarification": None,
         "request_id": uuid.uuid4().hex,
         "turn": turn,
         "received_at": datetime.now(UTC).isoformat(timespec="milliseconds"),
@@ -149,6 +159,8 @@ def new_turn_state(session_id: str, question: str, target: str | None, turn: int
 def new_attempt_state() -> dict[str, Any]:
     """한 번의 해석·실행 결과. 재해석 시작과 한도 종료 때 함께 비운다."""
     return {
+        "pending_conditions": None,
+        "requires_input": False,
         "semantic": None,
         "interpret_rules": [],
         "answer": "",

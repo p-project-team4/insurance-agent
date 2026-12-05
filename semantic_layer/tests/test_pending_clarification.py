@@ -1,0 +1,125 @@
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from semantic_layer import SemanticRequest, resolve
+from semantic_layer.clarification import (
+    ClarificationExchange,
+    ClarificationPrompt,
+    PendingClarification,
+)
+from semantic_layer.claude import claude_interpreter
+from semantic_layer.intent import IntentConditions
+
+
+def context():
+    return PendingClarification(
+        target_id="101",
+        original_question="대상자 101의 2018년 지급액은?",
+        prompt=ClarificationPrompt(
+            message="어떤 역할인가요?", options=["101가 피보험자로 나온 경우", "피해자"]
+        ),
+        exchanges=[
+            ClarificationExchange(
+                prompt=ClarificationPrompt(message="어느 그룹인가요?"), reply="지급월별"
+            )
+        ],
+        conditions=IntentConditions(group_by=["payment_month"]),
+    )
+
+
+def test_mismatched_pending_subject_does_not_reach_interpreter():
+    interpret = Mock()
+    req = SemanticRequest(
+        question="네", target_id="102", pending_clarification=context()
+    )
+    assert resolve(req, interpret).status == "BLOCK"
+    interpret.assert_not_called()
+
+
+def test_claude_pending_projection_is_scoped_and_scrubbed():
+    pytest.importorskip("anthropic")
+    client = Mock()
+    client.messages.create.return_value = SimpleNamespace(
+        stop_reason="end_turn",
+        content=[
+            SimpleNamespace(
+                type="text", text='{"status":"ABSTAIN","reason":"모의 보류"}'
+            )
+        ],
+    )
+    request = SemanticRequest(
+        question="1번", target_id="101", pending_clarification=context()
+    )
+    result = resolve(
+        request, claude_interpreter("fixture", mock_data_only=True, client=client)
+    )
+    assert result.status == "ABSTAIN"
+    kwargs = client.messages.create.call_args.kwargs
+    message = kwargs["messages"][0]["content"]
+    assert (
+        "101" not in message and "target_id" not in message and "subject" not in message
+    )
+    payload = json.loads(message)
+    assert payload["question"] == "선택한 조사 대상이 피보험자로 나온 경우"
+    pending = payload["pending_clarification"]
+    assert set(pending) == {"original_question", "prompt", "exchanges", "conditions"}
+    assert pending["conditions"]["group_by"] == ["payment_month"]
+    assert pending["exchanges"][0]["reply"] == "지급월별"
+    assert pending["original_question"] not in kwargs["system"]
+
+
+@pytest.mark.parametrize(
+    "field", ["original", "prompt", "option", "old_reply", "condition"]
+)
+def test_private_value_in_any_pending_field_never_sent(field):
+    pytest.importorskip("anthropic")
+    pending = context()
+    private = "fixture@example.invalid"
+    if field == "original":
+        pending.original_question = private
+    elif field == "prompt":
+        pending.prompt.message = private
+    elif field == "option":
+        pending.prompt.options[0] = private
+    elif field == "old_reply":
+        pending.exchanges[0].reply = private
+    else:
+        pending.conditions.metrics = [private]
+    request = SemanticRequest(
+        target_id="101", question="첫 번째", pending_clarification=pending
+    )
+    client = Mock()
+    interpret = claude_interpreter("fixture", mock_data_only=True, client=client)
+    assert resolve(request, interpret).status == "BLOCK"
+    client.messages.create.assert_not_called()
+
+
+@pytest.mark.parametrize("mentioned, expected_calls", [("101", 1), ("102", 0)])
+def test_direct_claude_adapter_validates_subject_mentions_inside_pending(
+    mentioned, expected_calls
+):
+    pytest.importorskip("anthropic")
+    from semantic_layer.prompt import build_prompt
+    from semantic_layer.service import INSURANCE_CATALOG, CatalogPrompt, load_catalog
+
+    pending = context()
+    pending.original_question = f"대상자 {mentioned} 지급 내역"
+    req = SemanticRequest(target_id="101", question="네", pending_clarification=pending)
+    client = Mock()
+    client.messages.create.return_value = SimpleNamespace(
+        stop_reason="refusal", content=[]
+    )
+    prompt = CatalogPrompt(
+        build_prompt(load_catalog(INSURANCE_CATALOG)), INSURANCE_CATALOG
+    )
+    interpret = claude_interpreter("fixture", mock_data_only=True, client=client)
+    result = interpret(prompt, req.model_dump_json())
+    assert client.messages.create.call_count == expected_calls
+    if expected_calls:
+        payload = client.messages.create.call_args.kwargs["messages"][0]["content"]
+        assert "101" not in payload
+    else:
+        assert result.status == "BLOCK"
