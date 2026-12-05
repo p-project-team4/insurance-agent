@@ -1,17 +1,21 @@
-"""Claude로 Judge를 부른다. semantic_layer.claude와 같은 방식(messages.parse + Structured Outputs).
+"""Claude로 Judge를 부른다. semantic_layer.claude와 같은 규칙과 호출 방식을 따른다 (PR #36).
 
-- 프롬프트에는 semantic_layer에 번들된 공유용 합성 카탈로그만 넣는다.
-- 응답이 JudgeVerdict 형식과 다르거나, 잘렸거나(max_tokens), 거절되면 None(판정 실패)을 돌려준다.
-  검사를 못 했으니 통과시키지 않는다 (decision.py가 ABSTAIN_JUDGE_FAILED로 바꾼다).
+- 모의 데이터 전용 환경(mock_data_only=True)에서만 만들 수 있다.
+- 프롬프트에는 semantic_layer에 번들된 카탈로그만 넣는다. 기본은 해석기와 같은 보험 카탈로그다.
+- 조사 대상 ID(subject)는 Claude로 보내지 않는다. 판정에 필요 없는 값이다.
+- 응답이 잘렸거나 거절되면(stop_reason이 end_turn이 아님), 또는 JudgeVerdict 형식과 다르면
+  None(판정 실패)을 돌려준다. 검사를 못 했으니 통과시키지 않는다 (decision.py가
+  ABSTAIN_JUDGE_FAILED로 바꾼다).
 - API 연결 오류 같은 예외는 잡지 않고 그대로 올린다. 공용 규칙대로 API가 ERROR로 바꾼다.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 from pydantic import ValidationError
-from semantic_layer.service import BUNDLED_CATALOG, load_catalog
+from semantic_layer.service import BUNDLED_CATALOG, INSURANCE_CATALOG, load_catalog
 
 from query_service.judge.models import JudgeRequest, JudgeVerdict
 from query_service.judge.prompt import build_judge_prompt
@@ -20,31 +24,64 @@ from query_service.judge.prompt import build_judge_prompt
 Judge = Callable[[JudgeRequest], JudgeVerdict | None]
 
 MAX_TOKENS = 1024
+ALLOWED_CATALOGS = (BUNDLED_CATALOG, INSURANCE_CATALOG)
+# Claude로 보내는 IR 필드. subject(조사 대상 ID)는 뺀다.
+IR_FIELDS = {"role", "metrics", "dimensions", "group_by", "period"}
 
 
-def claude_judge(model: str, *, client=None) -> Judge:
+def _output_config() -> dict:
+    """Structured Outputs 설정. anthropic이 없는 테스트 환경에서는 스키마를 그대로 쓴다."""
+    schema = JudgeVerdict.model_json_schema()
+    try:
+        from anthropic import transform_schema
+    except ImportError:
+        pass
+    else:
+        schema = transform_schema(schema)
+    return {"format": {"type": "json_schema", "schema": schema}}
+
+
+def claude_judge(
+    model: str,
+    *,
+    mock_data_only: bool = False,
+    catalog_dir: Path = INSURANCE_CATALOG,
+    client=None,
+) -> Judge:
     """Claude Judge를 만든다. client가 없으면 anthropic.Anthropic()을 쓴다 (ANTHROPIC_API_KEY)."""
-    if BUNDLED_CATALOG.resolve() != BUNDLED_CATALOG:
-        raise ValueError("번들 합성 카탈로그 디렉터리에 심볼릭 링크를 사용할 수 없습니다.")
-    system = build_judge_prompt(load_catalog(BUNDLED_CATALOG))
+    if mock_data_only is not True:
+        raise ValueError("Claude는 모의 데이터 전용 환경에서만 사용할 수 있습니다.")
+    if catalog_dir not in ALLOWED_CATALOGS:
+        raise ValueError("Judge 프롬프트에는 번들 카탈로그만 넣을 수 있습니다.")
+    if catalog_dir.resolve() != catalog_dir:
+        raise ValueError("번들 카탈로그 디렉터리에 심볼릭 링크를 사용할 수 없습니다.")
+    system = build_judge_prompt(load_catalog(catalog_dir))
     if client is None:
         from anthropic import Anthropic
 
         client = Anthropic()
+    output_config = _output_config()
 
     def judge(request: JudgeRequest) -> JudgeVerdict | None:
-        try:
-            message = client.messages.parse(
-                model=model,
-                max_tokens=MAX_TOKENS,
-                system=system,
-                messages=[{"role": "user", "content": request.model_dump_json()}],
-                output_format=JudgeVerdict,
-            )
-        except ValidationError:
+        payload = request.model_dump_json(
+            include={"question": True, "query_ir": IR_FIELDS, "previous_ir": IR_FIELDS}
+        )
+        message = client.messages.create(
+            model=model,
+            max_tokens=MAX_TOKENS,
+            system=system,
+            messages=[{"role": "user", "content": payload}],
+            output_config=output_config,
+        )
+        # 잘림·거절 여부를 형식 검증보다 먼저 확인한다.
+        if message.stop_reason != "end_turn":
             return None
-        if message.stop_reason != "end_turn" or message.parsed_output is None:
-            return None
-        return message.parsed_output
+        for block in message.content:
+            if block.type == "text":
+                try:
+                    return JudgeVerdict.model_validate_json(block.text)
+                except ValidationError:
+                    return None
+        return None
 
     return judge
