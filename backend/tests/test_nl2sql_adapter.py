@@ -163,6 +163,7 @@ def test_engine_defaults_to_mock(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_engine_nl2sql_uses_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(wiring.ENGINE_ENV, "nl2sql")
+    monkeypatch.setenv(wiring.ALLOW_MOCK_SCOPE_ENV, "true")  # 모의DB 확인용 허용
     monkeypatch.setenv("POSTGRES_READONLY_PASSWORD", "test-only")  # 접속은 하지 않는다
     from nl2sql_core.config import get_settings
 
@@ -177,3 +178,37 @@ def test_unknown_engine_kind(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(wiring.ENGINE_ENV, "oracle")
     with pytest.raises(ValueError):
         wiring.default_components()
+
+
+# ---------------------------------------------------------------- 허용 범위 안전장치 (#43)
+def test_nl2sql_with_mock_scope_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """실제 엔진 + 요청 target을 그대로 쓰는 MockTargetScope면 서버를 띄우지 않는다."""
+    monkeypatch.setenv(wiring.ENGINE_ENV, "nl2sql")
+    monkeypatch.delenv(wiring.ALLOW_MOCK_SCOPE_ENV, raising=False)
+    with pytest.raises(RuntimeError, match=wiring.ALLOW_MOCK_SCOPE_ENV):
+        wiring.default_components()
+
+
+@pytest.mark.parametrize("value", ["false", "1", "yes", ""])
+def test_allow_mock_scope_needs_exact_true(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv(wiring.ENGINE_ENV, "nl2sql")
+    monkeypatch.setenv(wiring.ALLOW_MOCK_SCOPE_ENV, value)
+    with pytest.raises(RuntimeError):
+        wiring.default_components()
+
+
+def test_mock_engine_with_mock_scope_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(wiring.ENGINE_ENV, raising=False)
+    monkeypatch.delenv(wiring.ALLOW_MOCK_SCOPE_ENV, raising=False)
+    wiring.default_components()  # 오류 없음
+
+
+def test_nl2sql_with_real_scope_resolver_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """실제 TargetScopeResolver로 바꾸면 허용 설정 없이도 통과한다."""
+
+    class AssignedScope:
+        def resolve(self, target):
+            return SCOPE
+
+    monkeypatch.delenv(wiring.ALLOW_MOCK_SCOPE_ENV, raising=False)
+    wiring.check_scope_safety(AssignedScope())  # 오류 없음
