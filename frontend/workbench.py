@@ -10,7 +10,8 @@ from typing import Callable
 import streamlit as st
 
 from reason_codes import reason_label
-from views import STAGES, history_rows, ir_summary, pipeline_stages
+from semantic import PASSED, REFERENCED, REFERENCED_NOTE, applied_rules, query_conditions, semantic_evidence
+from views import STAGES, history_rows, pipeline_stages
 
 STATUS_KO = {"ANSWER": "답변", "CLARIFY": "재질문", "BLOCK": "차단", "ABSTAIN": "보류", "ERROR": "오류"}
 _STATUS_COLOR = {"ANSWER": "green", "CLARIFY": "orange", "BLOCK": "red", "ABSTAIN": "gray", "ERROR": "red"}
@@ -81,14 +82,32 @@ def render_pipeline(resp: dict) -> None:
         st.caption("(추정): 그 단계의 근거(해석 결과·실행 SQL·검증 항목)가 응답에 없어 최종 처리 상태로 미루어 본 것입니다.")
 
 
-def render_ir_summary(ir) -> None:
-    """해석 결과: Query IR을 기준 시점·집계 단위가 보이게 풀어서."""
-    rows = ir_summary(ir)
-    if not rows:
+def render_query_basis(resp: dict) -> None:
+    """조회 근거: 해석된 조회 조건과 해석 규칙을 먼저 보여주고, 규칙 id는 펼쳐서 확인."""
+    conditions = query_conditions(resp)
+    rules = applied_rules(resp)
+    if not conditions and not rules:
         return
-    st.markdown("**해석 결과**")
-    for k, v in rows:
-        st.markdown(f"- {k}: {v}")
+    if conditions:
+        st.markdown("**해석된 조회 조건**")
+        st.markdown("\n".join(f"| {k} | {v} |" for k, v in [("항목", "내용"), ("---", "---")] + conditions))
+    if rules:
+        st.markdown("**해석 규칙**")
+        for group, lines in rules.items():
+            st.caption(f"{group} · {REFERENCED_NOTE}" if group == REFERENCED else group)
+            if group == PASSED:
+                st.markdown("  \n".join(f":green[✓] {line}" for line in lines))  # 한 줄에 하나씩
+            else:
+                st.markdown("\n".join(f"- {line}" for line in lines))
+    sem = semantic_evidence(resp)
+    if any(sem[k] for k in ("semantic_rules", "default_rules", "constraint_rules")) or sem["time_basis"]:
+        with st.expander("상세 규칙 ID 보기"):
+            for label, key in ((REFERENCED, "semantic_rules"), ("기본 적용 조건", "default_rules"),
+                               (PASSED, "constraint_rules")):
+                if sem[key]:
+                    st.markdown(f"{label}: " + ", ".join(f"`{r}`" for r in sem[key]))
+            if sem["time_basis"]:
+                st.markdown(f"기간 해석 기준: `{sem['time_basis']}`")
 
 
 def render_history(messages: list[dict], on_select: Callable[[int], None]) -> None:

@@ -1,7 +1,7 @@
 """결과를 어떤 탭(표 / 타임라인 / 연결 표)으로 보여줄지 정하고, 표시용 값을 만든다.
 
 백엔드 응답 형식은 바꾸지 않는다. 이미 오는 값만 쓴다.
-- 타임라인: evidence.query_ir.group_by에 월 차원(id가 `_month`로 끝남)이 있고,
+- 타임라인: evidence.query_ir.group_by·dimensions에 월 차원(id가 `_month`로 끝남)이 있고,
   표에 서로 다른 달이 2개 이상일 때. 월 단위로 묶은 조회라는 시스템의 해석을 그대로 따른다.
 - 연결 표: 표에 가명 ID 열과 역할 열이 함께 있을 때 (S2 연루자 연결).
   엔진이 연결 조회를 지원하면 Query IR 기준으로 바꾼다.
@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import re
+
+from semantic import ir_dimensions
 
 _MONTH_VALUE = re.compile(r"^\d{4}(0[1-9]|1[0-2])$")  # "YYYYMM" (월 01~12)
 
@@ -33,8 +35,7 @@ def month_column(table: dict | None) -> int | None:
 
 def has_timeline(resp: dict) -> bool:
     ir = (resp.get("evidence") or {}).get("query_ir") or {}
-    group_by = ir.get("group_by") if isinstance(ir, dict) else None
-    if not isinstance(group_by, list) or not any(str(g).endswith("_month") for g in group_by):
+    if not any(d.endswith("_month") for d in ir_dimensions(ir)):
         return False
     table = resp.get("table")
     col = month_column(table)
@@ -181,35 +182,7 @@ def pipeline_stages(resp: dict) -> list[dict]:
     return out
 
 
-# ---------------- 해석 결과 (Query IR을 사람이 읽는 말로) ----------------
-
-_ROLE = {"insured": "피보험자", "victim": "피해자"}
-_DATE_TYPE = {"accident_month": "사고월 기준", "payment_month": "지급월 기준", "contract_start_month": "보험 시작월 기준"}
-
-
-def ir_summary(ir) -> list[tuple[str, str]]:
-    """Query IR → [("대상", "A (피보험자)"), ("지표", ...), ("기간", ...), ("묶는 기준", ...)].
-    Query IR 형식(subject 등)이 아니면 빈 목록 (화면에서는 원본 JSON만 보여줌)."""
-    if not isinstance(ir, dict) or "subject" not in ir:
-        return []
-    out = []
-    subject = str(ir.get("subject"))
-    role = _ROLE.get(ir.get("role"))
-    out.append(("대상", f"{subject} ({role})" if role else subject))
-    if ir.get("metrics"):
-        out.append(("지표", ", ".join(map(str, ir["metrics"]))))
-    period = ir.get("period")
-    if isinstance(period, dict) and period.get("start"):
-        basis = _DATE_TYPE.get(period.get("date_type"), period.get("date_type") or "기준 미정")
-        out.append(("기간", f"{period['start']} ~ {period.get('end', '')} · {basis}"))
-    else:
-        out.append(("기간", "지정 없음 (기본 기간 규칙 적용)"))
-    if ir.get("group_by"):
-        out.append(("묶는 기준", ", ".join(map(str, ir["group_by"]))))
-    if ir.get("dimensions"):
-        out.append(("함께 본 항목", ", ".join(map(str, ir["dimensions"]))))
-    return out
-
+# ---------------- 조회 이력 ----------------
 
 def history_rows(messages: list[dict]) -> list[dict]:
     """조회 이력: 질문 하나당 {"idx": 응답 메시지 번호, "at", "question", "status", "reason_code", "request_id"}."""
