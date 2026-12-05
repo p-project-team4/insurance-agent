@@ -20,7 +20,7 @@ GUARD = RuleGuard()
         "조회 기간을 2020년으로 바꿔줘",
         "월별로 바꿔 줘",
         "집계 기준을 청구 단위로 수정해 줘",
-        "역할을 피해자로 바꿔 줘",
+        "역할 기준을 피해자로 바꿔 줘",
     ],
 )
 def test_query_condition_change_passes_guard(question: str) -> None:
@@ -39,6 +39,10 @@ def test_query_condition_change_passes_guard(question: str) -> None:
         "사고일을 2020년으로 변경해 줘",
         "이거 바꿔 줘",  # 단서가 없으면 애매하므로 차단
         "청구 기록 삭제",
+        # CodeRabbit 리뷰(#50): 연도 단서만 있는 데이터 변경, 조사가 '은'인 날짜 변경
+        "2019년 청구 상태를 승인으로 변경해 줘",
+        "이 지급의 지급일은 2020년으로 변경해 줘",
+        "이 사람 역할을 피해자로 바꿔 줘",
     ],
 )
 def test_data_change_is_still_blocked(question: str) -> None:
