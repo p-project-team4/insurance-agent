@@ -56,7 +56,17 @@ class ValidationItem(BaseModel):
     result: str
 
 
+class SemanticEvidence(BaseModel):
+    """해석기가 보고한 규칙, Python이 실행한 규칙과 적용된 기간 기준."""
+
+    semantic_rules: list[str] = Field(default_factory=list)
+    default_rules: list[str] = Field(default_factory=list)
+    constraint_rules: list[str] = Field(default_factory=list)
+    time_basis: str | None = None
+
+
 class Evidence(BaseModel):
+    semantic: SemanticEvidence | None = None
     applied_rules: list[str] = Field(default_factory=list)
     scope: dict[str, str] = Field(default_factory=dict)
     row_count: int | None = None

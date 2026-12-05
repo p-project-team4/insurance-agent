@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from nl2sql_core.contracts import QueryIR, Scope, Status
+from nl2sql_core.contracts import EngineStatus, QueryIR, Scope
 from nl2sql_core.engine.catalog import (
     ACCD,
     DIMENSIONS,
@@ -46,14 +46,16 @@ class CompiledQuery:
 
 
 def _retry(message: str) -> CompileError:
-    return CompileError(Status.RETRY, RETRY_COMPILE_FAILED, message)
+    return CompileError(EngineStatus.RETRY, RETRY_COMPILE_FAILED, message)
 
 
 def _target(ir: QueryIR, scope: Scope) -> int:
     """대상 번호를 숫자로 바꾸고 권한 범위를 확인한다. 메시지에 값을 넣지 않는다."""
     s = ir.subject
     blocked = CompileError(
-        Status.BLOCK, BLOCK_SCOPE_VIOLATION, "대상이 허용된 조회 범위 밖이거나 형식이 틀립니다."
+        EngineStatus.BLOCK,
+        BLOCK_SCOPE_VIOLATION,
+        "대상이 허용된 조회 범위 밖이거나 형식이 틀립니다.",
     )
     if not (s.isascii() and s.isdigit()):
         raise blocked
@@ -119,7 +121,9 @@ def compile_ir(ir: QueryIR, scope: Scope) -> CompiledQuery:
     keys = _group_keys(ir, family)
     if ir.period is None:
         raise CompileError(
-            Status.CLARIFY, CLARIFY_NO_DATE_TYPE, "기간을 어떤 날짜 기준으로 볼지 알 수 없습니다."
+            EngineStatus.CLARIFY,
+            CLARIFY_NO_DATE_TYPE,
+            "기간을 어떤 날짜 기준으로 볼지 알 수 없습니다.",
         )
     date_type = ir.period.date_type
     if date_type not in PERIOD_RULES:

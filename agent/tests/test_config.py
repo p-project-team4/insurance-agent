@@ -83,22 +83,30 @@ def test_env_overrides(required_env: None, monkeypatch: pytest.MonkeyPatch) -> N
     assert s.llm_api_key.get_secret_value() == "sk-test"
 
 
-@pytest.mark.parametrize("missing", ["POSTGRES_ADMIN_PASSWORD", "POSTGRES_READONLY_PASSWORD"])
-def test_missing_password_raises(monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
+def test_missing_readonly_password_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("POSTGRES_ADMIN_PASSWORD", ADMIN_PW)
-    monkeypatch.setenv("POSTGRES_READONLY_PASSWORD", READER_PW)
-    monkeypatch.delenv(missing)
     with pytest.raises(ValidationError):
         make()
 
 
-@pytest.mark.parametrize("missing", ["POSTGRES_ADMIN_PASSWORD", "POSTGRES_READONLY_PASSWORD"])
-def test_empty_password_raises(monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
+def test_empty_readonly_password_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("POSTGRES_ADMIN_PASSWORD", ADMIN_PW)
-    monkeypatch.setenv("POSTGRES_READONLY_PASSWORD", READER_PW)
-    monkeypatch.setenv(missing, "")
+    monkeypatch.setenv("POSTGRES_READONLY_PASSWORD", "")
     with pytest.raises(ValidationError):
         make()
+
+
+@pytest.mark.parametrize("admin", [None, ""])
+def test_admin_password_is_optional(monkeypatch: pytest.MonkeyPatch, admin: str | None) -> None:
+    monkeypatch.setenv("POSTGRES_READONLY_PASSWORD", READER_PW)
+    if admin is not None:
+        monkeypatch.setenv("POSTGRES_ADMIN_PASSWORD", admin)
+    s = make()
+    assert s.postgres_admin_password is None
+    assert conninfo_to_dict(s.readonly_dsn())["password"] == READER_PW
+    with pytest.raises(ValueError) as e:
+        s.admin_dsn()
+    assert READER_PW not in str(e.value)
 
 
 @pytest.mark.parametrize("port", ["0", "65536", "-1", "abc"])

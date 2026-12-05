@@ -9,7 +9,7 @@ backend(query_service), agent(nl2sql_core), semantic_layer가 이 파일 하나�
   그리고 서버 오류 전용 ERROR.
 - InternalStatus (내부용): 그래프 안에서만 쓰는 신호. 응답에는 절대 나가지 않는다.
     RESOLVED  시맨틱 레이어가 질문 해석을 끝냄 (Query IR 있음)
-    RETRY     다시 해석하라는 신호 (엔진 실행 전 검사 실패, 결과 검증 실패)
+    RETRY     다시 해석하라는 신호 (해석 오류, 엔진 실행 전 검사 실패, 결과 검증 실패)
     EXECUTED  엔진이 SQL 실행까지 성공함. ANSWER는 backend가 결과 검증 통과 후에만 붙인다.
 
 상태 변환표 (어느 단계의 어떤 상태가 그래프에서 어디로 가는가)
@@ -18,6 +18,7 @@ backend(query_service), agent(nl2sql_core), semantic_layer가 이 파일 하나�
 |-----------|---------------------------|---------------------------------------|------------------|
 | 시맨틱    | RESOLVED                  | 진행 (query_ir를 들고 engine으로)     | -                |
 | 시맨틱    | CLARIFY / BLOCK / ABSTAIN | 그대로 respond                        | 같은 값          |
+| 시맨틱    | RETRY                     | retry → interpret 재해석 (최대 2회)   | 초과 시 ABSTAIN  |
 | 엔진      | EXECUTED                  | validate_result에서 결과 검증         | 통과 시 ANSWER   |
 | 엔진      | RETRY                     | retry → interpret 재해석 (최대 2회)   | 초과 시 ABSTAIN  |
 | 엔진      | CLARIFY / BLOCK / ABSTAIN | 그대로 respond                        | 같은 값          |
@@ -89,6 +90,7 @@ class ReasonCode(StrEnum):
     CLARIFY_NO_TARGET = "CLARIFY_NO_TARGET"  # 조사 대상(target)이 없음
     CLARIFY_SEMANTIC = "CLARIFY_SEMANTIC"
     BLOCK_SEMANTIC = "BLOCK_SEMANTIC"
+    RETRY_SEMANTIC = "RETRY_SEMANTIC"  # 해석 오류. 응답에는 나가지 않는다.
     ABSTAIN_SEMANTIC = "ABSTAIN_SEMANTIC"
     # ---- 엔진 (nl2sql_core.engine.errors 와 같은 값)
     BLOCK_SCOPE_VIOLATION = "BLOCK_SCOPE_VIOLATION"  # 대상이 권한 범위 밖

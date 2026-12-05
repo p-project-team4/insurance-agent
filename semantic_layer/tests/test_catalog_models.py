@@ -336,3 +336,89 @@ def test_prompt_is_deterministic_across_key_order_and_excludes_sources(extended_
     prompt = build_prompt(first)
     assert prompt == build_prompt(first) == build_prompt(second)
     assert "합성 자료 참고 문서" not in prompt
+
+
+@pytest.fixture
+def insurance_catalog_dir():
+    return BUNDLED_CATALOG.with_name("insurance_catalog")
+
+
+def test_insurance_grains_population_and_metrics(insurance_catalog_dir):
+    catalog = load_catalog(insurance_catalog_dir)
+    accident = catalog.entities["accident"]
+    claim = catalog.entities["claim"]
+    assert accident.grain.identity == ["accident_id"]
+    assert "accident_month" not in accident.attributes
+    assert claim.grain.identity == ["accident_id", "claim_id"]
+    assert [(r.target_entity, r.cardinality) for r in claim.relationships] == [
+        ("payment_review", "one_to_many"),
+        ("payment_detail", "one_to_many"),
+    ]
+    assert catalog.metrics["accident_count"].calculation.attribute == "accident_id"
+    assert catalog.metrics["claim_count"].calculation.attributes == claim.grain.identity
+    investigated = catalog.metrics["investigated_claim_count"]
+    assert investigated.entity == "payment_review"
+    assert investigated.calculation.attributes == claim.grain.identity
+    assert [c.model_dump() for c in investigated.calculation.conditions] == [
+        {"attribute": "investigation_flag", "operator": "eq", "value": True}
+    ]
+    paid = catalog.metrics["paid_amount_sum"]
+    assert (paid.entity, paid.calculation.attribute, paid.unit) == (
+        "payment_detail",
+        "paid_amount",
+        "천원",
+    )
+    for metric in catalog.metrics.values():
+        payment = metric.entity.startswith("payment_")
+        assert metric.default_time_dimension == (
+            "payment_month" if payment else "accident_month"
+        )
+        assert metric.allowed_filters == (
+            ["accident_month", "payment_month"] if payment else ["accident_month"]
+        )
+        assert metric.allowed_group_by == metric.allowed_filters
+
+
+@pytest.mark.parametrize(
+    "calculation",
+    [
+        {
+            "operation": "count_distinct",
+            "attribute": "event_id",
+            "attributes": ["event_id"],
+        },
+        {"operation": "count_distinct", "attributes": []},
+        {"operation": "count_distinct", "attributes": ["event_id", "event_id"]},
+        {"operation": "count_distinct", "attributes": ["event_id", "missing"]},
+        {"operation": "sum", "attributes": ["event_id", "event_part"]},
+        {"operation": "count_distinct"},
+    ],
+)
+def test_invalid_composite_aggregate(extended_data, calculation):
+    extended_data["metrics"]["demo_count"]["calculation"] = {
+        "kind": "aggregate",
+        **calculation,
+    }
+    with pytest.raises(ValidationError):
+        LogicalCatalog.model_validate(extended_data)
+
+
+def test_invalid_cardinality(extended_data):
+    extended_data["entities"]["demo_event"]["relationships"][0]["cardinality"] = (
+        "none_to_many"
+    )
+    with pytest.raises(ValidationError, match="cardinality"):
+        LogicalCatalog.model_validate(extended_data)
+
+
+@pytest.mark.parametrize(
+    "rule,parameter", [("demo_default", "handler"), ("demo_constraint", "check")]
+)
+def test_unknown_python_rule_declaration(extended_data, rule, parameter, tmp_path):
+    extended_data["rules"][rule]["params"] = {parameter: "unknown_handler"}
+    for section, entries in extended_data.items():
+        (tmp_path / f"{section}.yaml").write_text(
+            yaml.safe_dump(entries), encoding="utf-8"
+        )
+    with pytest.raises(ValueError, match="unknown_handler"):
+        load_catalog(tmp_path)

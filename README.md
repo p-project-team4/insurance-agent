@@ -9,7 +9,7 @@
 | `frontend/` | 사용자 화면 |
 | `backend/` | 서버 애플리케이션 |
 | `agent/` | AI Agent |
-| [`semantic_layer/`](semantic_layer/README.md) | 조사 질문을 임시 Query IR로 해석하는 독립 패키지 |
+| [`semantic_layer/`](semantic_layer/README.md) | 조사 질문을 공용 Query IR로 해석하는 독립 패키지 |
 
 기술 스택의 세부 버전과 모듈 간 입출력 형식은 팀 합의 후 정합니다.
 

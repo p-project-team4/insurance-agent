@@ -217,8 +217,10 @@ class RecordingInterpreter:
         self.results = list(results)
         self.calls: list[dict] = []
 
-    def interpret(self, question, target, history, previous_ir, feedback):
-        self.calls.append({"previous_ir": previous_ir, "feedback": list(feedback)})
+    def interpret(self, question, target, history, previous_ir, feedback, attempted_ir=None):
+        self.calls.append({
+            "previous_ir": previous_ir, "feedback": list(feedback), "attempted_ir": attempted_ir,
+        })
         if self.results:
             return self.results.pop(0)
         ir = QueryIR(subject=target, metrics=["demo_count"], dimensions=[question[:2]])
@@ -272,3 +274,63 @@ def test_unresolvable_target_scope_blocks_before_engine() -> None:
     resp = ask(QueryService(components), "지급은 어떻게 나갔어?")
     assert resp.status == "BLOCK"
     assert resp.reason_code == "BLOCK_SCOPE_VIOLATION"
+
+
+def test_semantic_retry_distinguishes_last_answer_from_last_attempt() -> None:
+    previous = QueryIR(subject="A", metrics=["claim_count"])
+    failed = QueryIR(subject="A", metrics=["unknown"])
+    fixed = QueryIR(subject="A", metrics=["accident_count"])
+    interpreter = RecordingInterpreter(
+        Interpretation(status="RESOLVED", query_ir=previous),
+        Interpretation(status="RETRY", attempted_ir=failed, message="지표 ID 확인"),
+        Interpretation(status="RETRY", message="출력 형식 확인"),
+        Interpretation(status="RESOLVED", query_ir=fixed),
+    )
+    components = mock_components()
+    components.interpreter = interpreter
+    service = QueryService(components)
+    ask(service, "지급은 어떻게 나갔어?", session_id="r")
+    response = ask(service, "청구 건수 알려줘", session_id="r")
+    assert response.status == "ANSWER" and response.evidence.query_ir == fixed.model_dump()
+    assert [c["attempted_ir"] for c in interpreter.calls] == [None, None, failed, None]
+    assert [c["previous_ir"] for c in interpreter.calls] == [None, previous, previous, previous]
+    assert interpreter.calls[-1]["feedback"] == ["지표 ID 확인", "출력 형식 확인"]
+    assert last_state(service, "r")["node_trace"].count("engine") == 1
+
+
+def test_repeated_semantic_failure_exhausts_budget_without_engine() -> None:
+    fail = Interpretation(status="RETRY", message="해석 형식 확인")
+    components = mock_components()
+    components.interpreter = RecordingInterpreter(fail, fail, fail)
+    service = QueryService(components)
+    response = ask(service, "청구 건수 알려줘", session_id="invalid")
+    state = last_state(service, "invalid")
+    assert response.status == "ABSTAIN" and response.reason_code == "ABSTAIN_SEMANTIC"
+    assert state["node_trace"].count("interpret") == 3 and "engine" not in state["node_trace"]
+    assert state["failure"] is None and state["attempted_ir"] is None and not state["feedback"]
+    assert response.evidence.query_ir is None
+
+
+def test_reinterpretation_stop_discards_failed_execution() -> None:
+    from query_service.ports import EngineResult
+
+    class FailedEngine:
+        def run(self, ir, scope):
+            return EngineResult(answer="실패한 답변", columns=["연락처"], rows=[["합성"]],
+                                scope={"이전 시도": "제외"}, sql="SELECT")
+
+    ir = QueryIR(subject="A", metrics=["claim_count"])
+    interpreter = RecordingInterpreter(
+        Interpretation(status="RESOLVED", query_ir=ir),
+        Interpretation(status="CLARIFY", message="조회 기간은?"),
+    )
+    components = mock_components()
+    components.interpreter = interpreter
+    components.engine = FailedEngine()
+    service = QueryService(components)
+    response = ask(service, "청구 건수 알려줘", session_id="failed")
+    assert interpreter.calls[-1]["attempted_ir"] == ir
+    assert response.status == "CLARIFY" and response.answer == "" and response.table is None
+    assert response.evidence.row_count is None and response.evidence.query_ir is None
+    assert response.evidence.validation == [] and response.evidence.scope == {}
+    assert response.evidence.sql is None and service.history("failed")[-1]["query_ir"] is None

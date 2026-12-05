@@ -76,6 +76,7 @@ class GraphState(TypedDict, total=False):
     clarify_options: list[str]
 
     # ---- 해석 결과 (interpret 노드가 채움, query_ir는 아래 조회 결과와 같이 씀)
+    semantic: dict[str, Any] | None
     interpret_rules: list[str]  # 해석 단계에서 적용한 규칙 (engine 규칙 앞에 붙인다)
 
     # ---- 조회 결과 (engine 노드가 채움)
@@ -93,6 +94,8 @@ class GraphState(TypedDict, total=False):
     total_column: str | None  # total과 대조할 세부 값 컬럼
 
     # ---- 재해석 (engine의 실행 전 검사 RETRY, validate_result 실패 시)
+    attempted_ir: dict[str, Any] | None
+    feedback: list[str]
     retry_count: int  # 지금까지 한 재해석 횟수 (처음 시도는 0)
     retry_reasons: list[str]  # 시도별 실패 사유 코드. 다음 시도의 엔진 feedback으로 넘긴다
     failure: dict[str, str] | None  # 이번 시도의 실패 {"stage", "code", "message"}
@@ -121,6 +124,23 @@ def new_turn_state(session_id: str, question: str, target: str | None, turn: int
         "reason_code": None,
         "message": None,
         "clarify_options": [],
+        **new_attempt_state(),
+        "attempted_ir": None,
+        "feedback": [],
+        "retry_count": 0,
+        "retry_reasons": [],
+        "failure": None,
+        "node_trace": [],
+        "node_ms": {},
+        "error": None,
+        "latency_ms": None,
+    }
+
+
+def new_attempt_state() -> dict[str, Any]:
+    """한 번의 해석·실행 결과. 재해석 시작과 한도 종료 때 함께 비운다."""
+    return {
+        "semantic": None,
         "interpret_rules": [],
         "answer": "",
         "columns": [],
@@ -134,11 +154,4 @@ def new_turn_state(session_id: str, question: str, target: str | None, turn: int
         "validation": [],
         "total": None,
         "total_column": None,
-        "retry_count": 0,
-        "retry_reasons": [],
-        "failure": None,
-        "node_trace": [],
-        "node_ms": {},
-        "error": None,
-        "latency_ms": None,
     }

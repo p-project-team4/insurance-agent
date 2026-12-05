@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "보험사고 조회 의도 해석 프로토타입"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["pydantic>=2,<3", "PyYAML>=6,<7"]
+dependencies = ["insurance_common>=0.2.0", "pydantic>=2,<3", "PyYAML>=6,<7"]
 
 [project.optional-dependencies]
 claude = ["anthropic==2.15.0"]
@@ -18,7 +18,7 @@ test = ["pytest>=8"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-semantic_layer = ["catalog/*.yaml"]
+semantic_layer = ["catalog/*.yaml", "insurance_catalog/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

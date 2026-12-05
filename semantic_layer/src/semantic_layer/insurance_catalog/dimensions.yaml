@@ -1,0 +1,18 @@
+accident_month:
+  name: 사고발생월
+  description: 청구 기록에 기재된 사고발생월. 같은 사고번호도 청구 기록에 따라 발생월이 다를 수 있다.
+  type: time
+  entity: claim
+  type_params: {precision: month, aggregation_grains: [month]}
+  allowed_operators: [eq, between]
+  groupable: true
+  status: active
+payment_month:
+  name: 지급월
+  description: 조회하는 지표에 대응하는 지급심사 또는 지급상세 기록의 지급월. 조사 착수일과 완료일은 제공하지 않는다.
+  type: time
+  entity: payment_review
+  type_params: {precision: month, aggregation_grains: [month]}
+  allowed_operators: [eq, between]
+  groupable: true
+  status: active

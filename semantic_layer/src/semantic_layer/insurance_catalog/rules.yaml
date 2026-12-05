@@ -1,0 +1,140 @@
+distinguish_accident_claim:
+  name: 사고와 청구의 집계 단위
+  description: 사고와 청구의 집계 단위에 관한 해석 기준.
+  type: semantic
+  scope: {}
+  stage: interpretation
+  executor: llm
+  params:
+    instruction: 같은 사고번호에 여러 청구가 있을 수 있다. 요청한 집계 단위를 확인한다.
+  status: active
+distinguish_investigation_fraud:
+  name: 지급조사와 사기 확정 구분
+  description: 지급조사와 사기 확정 구분에 관한 해석 기준.
+  type: semantic
+  scope: {}
+  stage: interpretation
+  executor: llm
+  params:
+    instruction: 지급조사 표시는 심사 기록에 속한다. 조사 기록 수, 조사 이력이 있는 청구 수, 보험사기 확정 건수를 구분하고 확정 건수 요청은 미지원으로 처리한다.
+  status: active
+payment_attribution_scope:
+  name: 지급액의 귀속 범위
+  description: 지급액의 귀속 범위에 관한 해석 기준.
+  type: semantic
+  scope: {}
+  stage: interpretation
+  executor: llm
+  params:
+    instruction: 대상자 관련 청구 전체에 기록된 금액만 지원한다. 직접 수령액으로 읽힐 때는 이 범위에 동의하는지 확인한다. 순지급액, 환수액, 사기 피해액으로 바꾸지 않는다.
+  status: active
+distinguish_payment_and_investigation_month:
+  name: 지급월과 조사 시점 구분
+  description: 지급월과 조사 시점 구분에 관한 해석 기준.
+  type: semantic
+  scope: {}
+  stage: interpretation
+  executor: llm
+  params:
+    instruction: 조사 착수월이나 완료월을 명시하면 지급월로 대체하지 않는다.
+  status: active
+distinguish_accident_and_claim_report_month:
+  name: 사고발생월과 청구 접수월 구분
+  description: 사고발생월과 청구 접수월 구분에 관한 해석 기준.
+  type: semantic
+  scope: {}
+  stage: interpretation
+  executor: llm
+  params:
+    instruction: 청구 접수 시점이 명시되어 있으면 사고발생월로 대체하지 않는다.
+  status: active
+preserve_explicit_user_intent:
+  name: 명시된 조건 유지
+  description: 명시된 조건 유지에 관한 해석 기준.
+  type: semantic
+  scope: {}
+  stage: interpretation
+  executor: llm
+  params:
+    instruction: 지원하지 않는 조건을 제거하거나 대체하지 않는다. 대안에 사용자 동의가 필요하면 한 번에 명확화하고, 명확한 미지원 요청이나 대안 거부는 중단한다.
+  status: active
+role_population:
+  name: 역할과 대상 모집단
+  description: 역할과 대상 모집단에 관한 해석 기준.
+  type: semantic
+  scope: {}
+  stage: interpretation
+  executor: llm
+  params:
+    instruction: insured는 피보험자로 관련된 청구, victim은 피해자로 관련된 청구, null은 두 청구 집합의 합집합이다. 역할별 결과를 더하지 않는다. 피해자물 기록 수를 인원수로 간주하거나 표본 밖 피해자의 미식별 값을 동일 인물로 취급하지 않는다.
+  status: active
+default_time_dimension:
+  name: 지표의 기본 시간 차원
+  description: 시간 차원이 생략되면 지표의 기본 시간 차원을 적용한다.
+  type: default
+  scope: {}
+  stage: normalization
+  executor: python
+  params:
+    handler: default_time_dimension
+  status: active
+relative_time_reference:
+  name: 기간 표현의 시간 기준
+  description: 최근 기간은 데이터 기준월을 포함한다. 올해·작년·이번 달은 현재 날짜로 계산한다.
+  type: default
+  scope: {}
+  stage: normalization
+  executor: python
+  params:
+    handler: relative_time_reference
+  status: active
+subject_matches_target:
+  name: 대상 일치
+  description: 요청 대상과 이전 대화 및 재시도 대상이 일치해야 한다.
+  type: constraint
+  scope: {}
+  stage: validation
+  executor: python
+  params:
+    check: subject_matches_target
+  status: active
+period_required:
+  name: 조회 기간 필수
+  description: 지정하거나 계승한 유효한 기간이 필요하다.
+  type: constraint
+  scope: {}
+  stage: validation
+  executor: python
+  params:
+    check: period_required
+  status: active
+metric_dimension_compatibility:
+  name: 지표별 시간 필터 및 그룹
+  description: 기간의 기준월과 결과의 그룹 키를 각각 검사한다.
+  type: constraint
+  scope: {}
+  stage: validation
+  executor: python
+  params:
+    check: metric_dimension_compatibility
+  status: active
+metric_combination_compatibility:
+  name: 지표 조합
+  description: 단일 지표 또는 사고 건수와 청구 건수의 조합만 지원한다.
+  type: constraint
+  scope: {}
+  stage: validation
+  executor: python
+  params:
+    check: metric_combination_compatibility
+  status: active
+supported_catalog_ids:
+  name: 활성 지표 및 차원
+  description: 실행 가능한 등록 지표와 차원을 사용한다.
+  type: constraint
+  scope: {}
+  stage: validation
+  executor: python
+  params:
+    check: supported_catalog_ids
+  status: active

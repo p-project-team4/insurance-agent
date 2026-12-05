@@ -7,12 +7,13 @@ name = "nl2sql_core"
 version = "0.1.0"
 description = "보험사 담당자의 자연어 질문을 검증된 SQL 조회로 답하는 NL2SQL 코어 모듈 PoC"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2",
     "pydantic-settings>=2",
     "psycopg[binary]>=3",
     "pyyaml",
+    "insurance_common>=0.2.0",  # 저장소의 ../common (pip install -e ../common 먼저)
 ]
 
 [project.optional-dependencies]
@@ -34,7 +35,7 @@ markers = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

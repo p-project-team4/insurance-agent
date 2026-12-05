@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "insurance_common"
-version = "0.1.0"
+version = "0.2.0"
 description = "backend·nl2sql_core·semantic_layer가 같이 쓰는 상태 코드와 엔진 반환 형식"
 readme = "README.md"
 requires-python = ">=3.12"

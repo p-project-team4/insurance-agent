@@ -1,8 +1,23 @@
-"""공동 계약: Query IR, 상태 코드, 실행기 반환 형식 (모두 초안, 팀 합의 전)."""
+"""엔진의 공용 계약 호환 경로."""
 
-from nl2sql_core.contracts.ir import Period, QueryIR
-from nl2sql_core.contracts.result import EngineResult
-from nl2sql_core.contracts.scope import Scope
-from nl2sql_core.contracts.status import EmptyReason, Status
+from insurance_common import (
+    EmptyReason,
+    EngineResult,
+    EngineStatus,
+    Period,
+    QueryIR,
+    ReasonCode,
+    Scope,
+    Status,
+)
 
-__all__ = ["EmptyReason", "EngineResult", "Period", "QueryIR", "Scope", "Status"]
+__all__ = [
+    "EmptyReason",
+    "EngineResult",
+    "EngineStatus",
+    "Period",
+    "QueryIR",
+    "ReasonCode",
+    "Scope",
+    "Status",
+]
