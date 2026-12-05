@@ -132,3 +132,33 @@ def test_bad_arguments_are_rejected() -> None:
         run([FakeSystem("B 1", {})], [ANSWER_Q])
     with pytest.raises(ValueError, match="겹칩니다"):
         run([system, FakeSystem("B1", {})], [ANSWER_Q])
+
+
+def test_a_trailing_newline_is_rejected_before_asking() -> None:
+    # 끝에 줄바꿈이 붙은 값이 session_id에 들어가면 backend의 session_id 형식에 맞지 않는다.
+    system = FakeSystem("B1", {})
+    with pytest.raises(ValueError, match="run_id"):
+        run([system], [ANSWER_Q], run_id="t1\n")
+    newline_name = FakeSystem("B1\n", {})
+    with pytest.raises(ValueError, match="시스템 이름"):
+        run([newline_name], [ANSWER_Q], run_id="t1")
+    assert system.calls == [] and newline_name.calls == []
+
+
+def test_a_hyphen_in_the_system_name_is_rejected() -> None:
+    # 하이픈을 허용하면 시스템 p-x-y와 질문 s, 시스템 p와 질문 y-x-s가 같은 session_id가 된다.
+    with pytest.raises(ValueError, match="시스템 이름"):
+        run([FakeSystem("p-x-y", {})], [ANSWER_Q], run_id="x")
+
+
+def test_different_runs_never_share_a_session_id() -> None:
+    outcome = Outcome(status="BLOCK")
+    ids = ["y-x-s", "s", "x-s", "a-r1", "a", "a_b"]  # 질문 id에는 하이픈을 쓸 수 있다
+    questions = [Question(id=i, question="질문", expected_status="BLOCK") for i in ids]
+    systems = [FakeSystem(name, {"질문": outcome}) for name in ("p", "p_x", "x")]
+    run(systems, questions, repeats=2, run_id="x")
+
+    sessions = [call[0] for system in systems for call in system.calls]
+    assert len(sessions) == 3 * 6 * 2
+    assert len(set(sessions)) == len(sessions)
+    assert all(SESSION.match(s) for s in sessions)

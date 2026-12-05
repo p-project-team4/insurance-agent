@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from eval_harness import Question
-from eval_harness.gold import check_gold, dsn_from_env
+from eval_harness.gold import _dotenv, check_gold, dsn_from_env
 
 EVAL_V1 = Path(__file__).resolve().parents[1] / "questions" / "eval-v1.yaml"
 
@@ -52,6 +52,28 @@ def test_answer_question_without_gold_sql_fails() -> None:
     assert not result.ok and "gold_sql" in result.problem
 
 
+def test_gold_sql_without_a_target_runs_without_parameters() -> None:
+    # 대상자 번호가 필요 없는 정답 SQL(전체 집계 등)도 실행해서 확인한다.
+    conn = FakeConn([(3,)])
+    (result,) = check_gold([_answer("a", [[3]], gold_sql="SELECT 3", target=None)], conn)
+    assert result.ok and result.actual == [[3]]
+    assert conn.calls == [("SELECT 3", None)]
+
+
+def test_gold_sql_that_needs_a_target_fails_when_the_target_is_missing() -> None:
+    conn = FakeConn([(3,)])
+    (result,) = check_gold([_answer("a", [[3]], target=None)], conn)
+    assert not result.ok and "target이 없습니다" in result.problem
+    assert conn.calls == []  # 실행하지 않는다
+
+
+def test_non_numeric_target_fails_without_running() -> None:
+    conn = FakeConn([(3,)])
+    (result,) = check_gold([_answer("a", [[3]], target="abc")], conn)
+    assert not result.ok and "숫자" in result.problem
+    assert conn.calls == []
+
+
 def test_refusal_questions_are_skipped() -> None:
     refusal = Question(id="c", question="건수 알려줘", expected_status="CLARIFY")
     assert check_gold([refusal], FakeConn([])) == []
@@ -60,6 +82,43 @@ def test_refusal_questions_are_skipped() -> None:
 def test_gold_sql_is_only_for_answer_questions() -> None:
     with pytest.raises(ValueError, match="gold_sql"):
         Question(id="c", question="건수 알려줘", expected_status="CLARIFY", gold_sql="SELECT 1")
+
+
+def test_dotenv_handles_comments_and_quotes(tmp_path) -> None:
+    path = tmp_path / ".env"
+    path.write_text(
+        "# 평가용 DB\n"
+        "POSTGRES_PORT=5432 # local evaluation DB\n"
+        'POSTGRES_READONLY_PASSWORD="pw\'"\n'
+        "POSTGRES_DB='nl2sql'\n",
+        encoding="utf-8",
+    )
+    values = _dotenv(path)
+    assert values["POSTGRES_PORT"] == "5432"  # 줄 끝 주석은 값이 아니다
+    assert values["POSTGRES_READONLY_PASSWORD"] == "pw'"  # 값 안의 따옴표는 남는다
+    assert values["POSTGRES_DB"] == "nl2sql"
+    assert _dotenv(tmp_path / "없는파일") == {}
+
+
+def test_dotenv_reads_the_same_values_as_the_agent_settings(tmp_path, monkeypatch) -> None:
+    """prepare_db(agent의 Settings)와 정답 확인(_dotenv)이 같은 접속값을 읽는다."""
+    pytest.importorskip("psycopg")
+    config = pytest.importorskip("nl2sql_core.config")
+    for key in ("POSTGRES_PORT", "POSTGRES_DB", "POSTGRES_READONLY_PASSWORD"):
+        monkeypatch.delenv(key, raising=False)
+    path = tmp_path / ".env"
+    path.write_text(
+        "POSTGRES_PORT=55432 # 줄 끝 주석\n"
+        'POSTGRES_DB="evaldb"\n'
+        "POSTGRES_READONLY_PASSWORD='p w\"'\n",
+        encoding="utf-8",
+    )
+    settings = config.Settings(_env_file=path)
+    values = _dotenv(path)
+    assert int(values["POSTGRES_PORT"]) == settings.postgres_port == 55432
+    assert values["POSTGRES_DB"] == settings.postgres_db == "evaldb"
+    password = settings.postgres_readonly_password.get_secret_value()
+    assert values["POSTGRES_READONLY_PASSWORD"] == password == 'p w"'
 
 
 def test_dsn_needs_the_readonly_password() -> None:

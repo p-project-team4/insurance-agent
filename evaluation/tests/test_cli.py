@@ -1,9 +1,17 @@
 """평가 실행 명령의 보조 함수. backend 없이 돈다."""
 
+from datetime import datetime
+
 import pytest
 
 from eval_harness import Outcome, Question, run
-from eval_harness.cli import build_report, problem_lines, select_questions, without_tag
+from eval_harness.cli import (
+    build_report,
+    problem_lines,
+    result_stem,
+    select_questions,
+    without_tag,
+)
 
 Q_ANSWER = Question(id="a01", question="얼마야?", expected_status="ANSWER", expected_rows=[[1000]])
 Q_NEEDS_DEFINITION = Question(
@@ -83,3 +91,9 @@ def test_report_says_none_when_everything_is_right() -> None:
     report = build_report(run([b1], [Q_ANSWER], repeats=1, run_id="t1"), [Q_ANSWER])
     assert report.rstrip().endswith("없음")
     assert "정의 필요" not in report  # 그런 질문이 없으면 두 번째 표를 만들지 않는다
+
+
+def test_result_file_names_differ_between_runs_finished_in_the_same_second() -> None:
+    now = datetime(2026, 12, 6, 1, 2, 3)
+    assert result_stem(now, ["B1", "B2"], "ab12cd") == "20261206-010203-B1-B2-ab12cd"
+    assert result_stem(now, ["B1", "B2"], "ab12cd") != result_stem(now, ["B1", "B2"], "ef34ab")

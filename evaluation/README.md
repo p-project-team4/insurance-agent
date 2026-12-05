@@ -39,7 +39,8 @@ python -m eval_harness.gold questions/eval-v1.yaml   # 정답 확인 15/15
 ```
 
 - 접속 정보는 환경변수 `POSTGRES_*`에서 읽고, 없는 값은 `agent/.env`에서 읽는다.
-- DB에 사례 데이터가 아닌 데이터가 들어 있으면 `prepare_db`는 아무것도 바꾸지 않고 멈춘다.
+- DB에 든 데이터가 사례 데이터와 다르면 `prepare_db`는 아무것도 바꾸지 않고 멈춘다.
+  행 수와 대상자 번호 범위가 같아도 값이 하나라도 다르면 다른 데이터로 본다.
   `--replace`를 붙이면 기존 데이터를 지우고 사례 데이터로 바꾼다.
 - `scenarios.py`와 agent의 코드는 불러다 쓰기만 한다.
 
@@ -49,7 +50,7 @@ python -m eval_harness.gold questions/eval-v1.yaml   # 정답 확인 15/15
 B1은 Judge를 끄고(`QUERY_SERVICE_JUDGE=off`), B2는 켠다(`claude`). 나머지 설정은 같다.
 
 ```bash
-pip install -e ../backend ../agent "../semantic_layer[claude]"
+pip install -e ../backend -e ../agent -e "../semantic_layer[claude]"   # -e는 패키지마다 붙인다
 read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # 키는 화면이나 파일에 남기지 않는다
 python -m eval_harness.cli --systems B1 --repeats 1 --only a06 a07 c01   # 먼저 조금만 돌려 본다
 python -m eval_harness.cli                                               # B1, B2를 질문마다 3번씩
@@ -128,7 +129,7 @@ YAML 목록이다. 평가 질문은 `questions/eval-v1.yaml`(30개), 형식 예�
 from eval_harness import dump_json, load_questions, run, summarize, to_markdown
 
 questions = load_questions("questions/eval-v1.yaml")
-results = run([b0, b1, b2], questions, repeats=3)   # b0, b1, b2는 System 모양의 객체
+results = run([b0, b1, b2], questions, repeats=3)  # b0, b1, b2는 System 모양의 객체
 print(to_markdown(summarize(r.score for r in results)))
 dump_json(results, "result.json")
 ```

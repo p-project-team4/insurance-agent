@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from dotenv import dotenv_values
 from insurance_common import Status
 
 from eval_harness.models import Question, load_questions
@@ -30,25 +31,24 @@ class GoldResult:
     question_id: str
     ok: bool
     expected: list[list[Any]]
-    actual: list[list[Any]] | None  # None이면 gold_sql이 없거나 대상자 번호가 숫자가 아니다
+    actual: list[list[Any]] | None  # None이면 gold_sql을 실행하지 못했다 (이유는 problem)
     problem: str = ""
 
 
 AGENT_ENV = Path(__file__).resolve().parents[3] / "agent" / ".env"
+TARGET_PLACEHOLDER = "%(target)s"  # gold_sql에서 대상자 번호가 들어갈 자리
 
 
 def _dotenv(path: Path) -> dict[str, str]:
-    """KEY=VALUE 줄만 읽는다. 파일이 없으면 빈 값이다."""
-    values: dict[str, str] = {}
+    """.env 파일을 읽는다. 파일이 없으면 빈 값이다.
+
+    agent의 설정 로더(pydantic-settings)가 쓰는 것과 같은 파서(python-dotenv)로 읽는다.
+    줄 끝 주석과 따옴표를 같은 규칙으로 처리해서, prepare_db와 정답 확인이 같은 접속값을 쓴다.
+    """
     if not path.is_file():
-        return values
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        values[key.strip()] = value.strip().strip("'\"")
-    return values
+        return {}
+    values = dotenv_values(path, encoding="utf-8")
+    return {key: value for key, value in values.items() if value is not None}
 
 
 def dsn_from_env(env: Mapping[str, str] | None = None) -> str:
@@ -84,11 +84,19 @@ def check_gold(questions: Sequence[Question], conn: Any) -> list[GoldResult]:
         if q.gold_sql is None:
             results.append(GoldResult(q.id, False, q.expected_rows, None, "gold_sql이 없습니다"))
             continue
-        if q.target is None or not q.target.isdigit():
+        params: dict[str, int] | None = None  # 대상자가 없는 질문은 값을 넘기지 않고 실행한다
+        problem = ""
+        if q.target is None:
+            if TARGET_PLACEHOLDER in q.gold_sql:
+                problem = f"gold_sql이 {TARGET_PLACEHOLDER}를 쓰는데 target이 없습니다"
+        elif q.target.isdigit():
+            params = {"target": int(q.target)}
+        else:
             problem = "대상자 번호가 숫자가 아닙니다"
+        if problem:
             results.append(GoldResult(q.id, False, q.expected_rows, None, problem))
             continue
-        rows = conn.execute(q.gold_sql, {"target": int(q.target)}).fetchall()
+        rows = conn.execute(q.gold_sql, params).fetchall()
         actual = [list(row) for row in rows]
         ok = rows_match(q.expected_rows, actual)
         problem = "" if ok else "정답 SQL의 결과가 expected_rows와 다릅니다"

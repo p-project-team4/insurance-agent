@@ -23,8 +23,11 @@ from eval_harness.scoring import Score, score
 
 # backend의 session_id 형식(영문, 숫자, 밑줄, 하이픈, 64자 이하)에 맞춘다.
 # 시스템 이름 12 + run_id 8 + 질문 id 32 + 반복 번호 3 + 구분 문자 4 = 최대 59자
-_NAME = re.compile(r"^[A-Za-z0-9_-]{1,12}$")
-_RUN_ID = re.compile(r"^[A-Za-z0-9]{1,8}$")
+# 시스템 이름과 run_id에는 하이픈을 쓰지 않는다. session_id를 "-"로 나누면 앞의 두 칸이 항상
+# 시스템 이름과 run_id여서, 서로 다른 (시스템, 질문, 반복)이 같은 session_id가 되지 않는다.
+# 검사는 fullmatch로 한다. match와 $는 끝에 줄바꿈이 붙은 값도 통과시킨다.
+_NAME = re.compile(r"[A-Za-z0-9_]{1,12}")
+_RUN_ID = re.compile(r"[A-Za-z0-9]{1,8}")
 MAX_REPEATS = 999
 
 
@@ -73,12 +76,12 @@ def run(
     if not 1 <= repeats <= MAX_REPEATS:
         raise ValueError(f"repeats는 1 이상 {MAX_REPEATS} 이하여야 합니다.")
     run_id = secrets.token_hex(3) if run_id is None else run_id
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         raise ValueError(f"run_id는 영문과 숫자 8자 이하입니다: {run_id!r}")
     names = [system.name for system in systems]
     for name in names:
-        if not _NAME.match(name):
-            raise ValueError(f"시스템 이름은 영문, 숫자, 밑줄, 하이픈 12자 이하입니다: {name!r}")
+        if not _NAME.fullmatch(name):
+            raise ValueError(f"시스템 이름은 영문, 숫자, 밑줄 12자 이하입니다: {name!r}")
     if len(set(names)) != len(names):
         raise ValueError("시스템 이름이 겹칩니다.")
 

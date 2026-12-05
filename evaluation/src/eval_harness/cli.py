@@ -9,7 +9,7 @@
 - ANTHROPIC_API_KEY 환경변수 (해석기와 Judge가 Claude를 부른다)
 - 평가용 DB (python -m eval_harness.prepare_db). 접속 정보는 환경변수 POSTGRES_*에서 읽고,
   없는 값은 agent/.env에서 읽는다.
-- backend, agent 패키지 (pip install -e ../backend ../agent)
+- backend, agent 패키지 (pip install -e ../backend -e ../agent)
 
 결과는 화면에 표로 나오고, results/ 아래에 표(.md)와 원자료(.json)로 남는다.
 B1은 Judge를 끈 백엔드, B2는 Judge를 켠 백엔드다. B0는 다음 PR에서 추가한다.
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Sequence
@@ -87,6 +88,11 @@ def build_report(results: Sequence[RunResult], questions: Sequence[Question]) ->
     return "\n".join(parts)
 
 
+def result_stem(now: datetime, systems: Sequence[str], run_id: str) -> str:
+    """결과 파일 이름(확장자 제외). run_id가 들어가서 같은 초에 끝난 실행끼리 덮어쓰지 않는다."""
+    return f"{now:%Y%m%d-%H%M%S}-{'-'.join(systems)}-{run_id}"
+
+
 def _progress(result: RunResult) -> None:
     s = result.score
     print(
@@ -135,13 +141,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     total = len(systems) * len(questions) * args.repeats
     print(f"실행 {total}번 (시스템 {len(systems)}개 × 질문 {len(questions)}개 × {args.repeats}번)")
-    results = run(systems, questions, repeats=args.repeats, on_result=_progress)
+    run_id = secrets.token_hex(3)  # 실행마다 다른 값. session_id와 결과 파일 이름에 같이 쓴다
+    results = run(systems, questions, repeats=args.repeats, run_id=run_id, on_result=_progress)
 
     report = build_report(results, questions)
     print()
     print(report)
     args.out.mkdir(parents=True, exist_ok=True)
-    stem = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + "-".join(args.systems)
+    stem = result_stem(datetime.now(), args.systems, run_id)
     (args.out / f"{stem}.md").write_text(report, encoding="utf-8")
     dump_json(results, args.out / f"{stem}.json")
     print(f"결과를 남겼습니다: {args.out / stem}.md, {args.out / stem}.json")

@@ -11,6 +11,7 @@ requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2",
     "pyyaml>=6",
+    "python-dotenv>=1",  # agent/.env를 agent의 설정 로더와 같은 규칙으로 읽는다
     "insurance_common>=0.2.0",  # 저장소의 ../common (pip install -e ../common 먼저)
 ]
 

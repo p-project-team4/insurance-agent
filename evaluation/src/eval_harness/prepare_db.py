@@ -13,8 +13,9 @@
 접속 정보는 agent와 같은 방식으로 읽는다 (환경변수 POSTGRES_*, 없으면 agent/.env).
 적재는 관리자 계정으로 한다. 사례 데이터는 정답을 손으로 계산할 수 있게 만든 가상 데이터다.
 
-이미 다른 데이터가 들어 있으면 아무것도 바꾸지 않고 멈춘다. --replace를 주면 기존 데이터를
-지우고 사례 데이터로 바꾼다. scenarios.py와 agent의 코드는 불러다 쓰기만 하고 고치지 않는다.
+DB에 든 데이터가 사례 데이터와 다르면 아무것도 바꾸지 않고 멈춘다. 행 수와 대상자 번호
+범위가 같아도 값이 하나라도 다르면 다른 데이터로 본다. --replace를 주면 기존 데이터를 지우고
+사례 데이터로 바꾼다. scenarios.py와 agent의 코드는 불러다 쓰기만 하고 고치지 않는다.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 REPO = Path(__file__).resolve().parents[3]  # evaluation/src/eval_harness → 저장소 루트
 AGENT = REPO / "agent"
@@ -33,6 +34,9 @@ SCENARIOS = AGENT / "tests" / "scenarios.py"
 
 # 사례의 가상 대상자 번호 범위 (scenarios.JOIN_SN_BASE = 9,000,000)
 SCENARIO_JOIN_SN = (9_000_000, 9_002_000)
+
+# agent 적재기(nl2sql_core.data.load)가 적재 뒤 내용을 확인할 때 쓰는 내보내기 형식과 같다.
+_COPY_OPTIONS = "(FORMAT csv, HEADER true, DELIMITER ',', NULL '', ENCODING 'UTF8')"
 
 State = Literal["empty", "scenario", "other"]
 Action = Literal["load", "skip", "replace", "refuse"]
@@ -42,15 +46,45 @@ def data_state(
     db_counts: Mapping[str, int],
     scenario_counts: Mapping[str, int],
     join_sn_range: tuple[int, int] | None,
+    *,
+    same_content: bool,
 ) -> State:
-    """DB에 지금 들어 있는 것이 비어 있는지, 사례 데이터인지, 다른 데이터인지 본다."""
+    """DB에 지금 들어 있는 것이 비어 있는지, 사례 데이터인지, 다른 데이터인지 본다.
+
+    same_content는 DB의 내용이 사례 CSV와 같은지다 (content_matches). 행 수와 대상자 번호
+    범위가 같아도 내용이 다르면 다른 데이터다. 값이 바뀐 DB를 사례 데이터로 보고 넘어가면
+    정답과 다른 값으로 평가하게 된다.
+    """
     if not any(db_counts.values()):
         return "empty"
     low, high = SCENARIO_JOIN_SN
     in_range = join_sn_range is not None and low <= join_sn_range[0] and join_sn_range[1] < high
-    if in_range and dict(db_counts) == dict(scenario_counts):
+    if in_range and dict(db_counts) == dict(scenario_counts) and same_content:
         return "scenario"
     return "other"
+
+
+def content_matches(conn: Any, tables: Sequence[Any], processed: Path) -> bool:
+    """DB의 내용이 전처리 CSV와 같은지 본다.
+
+    테이블마다 DB 내용을 CSV로 내보내서 파일과 바이트 단위로 비교한다. 내보내는 형식과 정렬
+    기준(row_id, 유효기간 테이블은 valid_start_ym까지)은 agent 적재기의 내용 확인과 같다.
+    """
+    from psycopg import sql
+
+    for table in tables:
+        order = ["row_id"] + (["valid_start_ym"] if table.parent else [])
+        statement = sql.SQL("COPY (SELECT {} FROM {} ORDER BY {}) TO STDOUT " + _COPY_OPTIONS)
+        statement = statement.format(
+            sql.SQL(", ").join(sql.Identifier(c) for c in table.db_column_names),
+            sql.Identifier(table.name),
+            sql.SQL(", ").join(sql.Identifier(c) for c in order),
+        )
+        with conn.cursor() as cur, cur.copy(statement) as copy:
+            exported = b"".join(bytes(data) for data in copy)
+        if exported != (processed / table.csv_file).read_bytes():
+            return False
+    return True
 
 
 def decide(state: State, replace: bool) -> Action:
@@ -139,15 +173,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 low, high = conn.execute(
                     "SELECT min(join_sn), max(join_sn) FROM sdb1_i_pt_accd"
                 ).fetchone()
+                # 행 수가 같을 때만 내용까지 비교한다 (행 수가 다르면 이미 다른 데이터다).
+                same = db_counts == scenario_counts and content_matches(conn, TABLES, processed)
             join_range = None if low is None else (int(low), int(high))
-            action = decide(data_state(db_counts, scenario_counts, join_range), args.replace)
+            state = data_state(db_counts, scenario_counts, join_range, same_content=same)
+            action = decide(state, args.replace)
 
             if action == "skip":
-                print("이미 사례 데이터가 들어 있습니다. 바꾸지 않았습니다.")
+                print("이미 사례 데이터가 들어 있습니다 (내용까지 같음). 바꾸지 않았습니다.")
                 return 0
             if action == "refuse":
                 print(
-                    "error: DB에 사례 데이터가 아닌 데이터가 들어 있어서 멈췄습니다. "
+                    "error: DB에 든 데이터가 사례 데이터와 달라서 멈췄습니다 "
+                    "(행 수, 대상자 번호 범위, 내용 중 하나가 다릅니다). "
                     "지우고 바꾸려면 --replace를 붙여 다시 실행하세요.",
                     file=sys.stderr,
                 )

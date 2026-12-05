@@ -60,7 +60,7 @@ class Outcome(_Model):
 
 
 class System(Protocol):
-    """비교할 시스템이 지킬 모양. name은 영문, 숫자, 밑줄, 하이픈만 쓴다 (예: B0, B1, B2)."""
+    """비교할 시스템이 지킬 모양. name은 영문, 숫자, 밑줄만 쓴다 (예: B0, B1, B2)."""
 
     name: str
 
