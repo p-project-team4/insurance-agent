@@ -9,6 +9,7 @@
 | ScopeChecker        | 범위 밖 키워드, 기간 검사   | 시맨틱 레이어(지원 항목·데이터 기간 메타)|
 | ClarifyDetector     | 모호한 표현 키워드          | 시맨틱 레이어 CLARIFY로 흡수 예정        |
 | QueryInterpreter    | 고정 Query IR               | SemanticLayerInterpreter (resolve)       |
+| QueryJudge (선택)   | 없음 (Judge 노드 생략, B1)  | JudgeService(claude_judge) (B2)          |
 | TargetScopeResolver | target → 고정 가명번호      | 인증·권한 정보로 허용 대상 결정          |
 | QueryEngine         | 고정 mock 답변              | Nl2SqlEngineAdapter (compile_ir·실행)    |
 | ResultValidator     | 규칙 기반 결과 검증         | 결과·근거 검증 (합계 대조, 허용 컬럼 등) |
@@ -22,12 +23,14 @@
   엔진은 질문 원문을 받지 않고 해석이 끝난 Query IR과 허용 범위(Scope)만 받는다:
   QueryEngine.run(ir, scope).
 - 재해석은 retry 노드가 interpret로 돌아가 이전 실패 사유(feedback)를 넘기는 방식이다.
+- Judge는 interpret 다음, engine 전에 IR이 질문의 뜻과 같은지 본다 (#26). Components.judge가
+  None이면 노드를 넣지 않는다(B1). Judge 재해석도 같은 재해석 한도를 쓴다.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 # EngineResult·EngineStatus는 공용 계약(insurance_common)에 있다. 여기서 다시 내보낸다.
 from insurance_common import QueryIR
@@ -42,6 +45,9 @@ from insurance_common.contracts import (
 
 from query_service.contracts import SemanticEvidence
 
+if TYPE_CHECKING:  # judge 패키지는 semantic_layer를 불러오므로 실행할 때는 import하지 않는다
+    from query_service.judge.decision import JudgeDecision
+
 __all__ = [
     "ClarifyDetector",
     "Components",
@@ -52,6 +58,7 @@ __all__ = [
     "Interpretation",
     "QueryEngine",
     "QueryInterpreter",
+    "QueryJudge",
     "QueryIR",
     "ResultValidator",
     "Scope",
@@ -167,6 +174,18 @@ class QueryInterpreter(Protocol):
     ) -> Interpretation: ...
 
 
+class QueryJudge(Protocol):
+    """해석된 Query IR이 질문의 뜻과 같은지 SQL을 만들기 전에 판정한다 (LLM Judge, #26).
+
+    previous_ir는 interpret와 같은 값(마지막 ANSWER 턴의 IR)이다. 실행 결과는 받지 않는다.
+    판정 형식은 judge/decision.py의 JudgeDecision (PASS/RETRY/CLARIFY/ABSTAIN).
+    """
+
+    def check(
+        self, question: str, query_ir: QueryIR, previous_ir: QueryIR | None = None
+    ) -> JudgeDecision: ...
+
+
 class TargetScopeResolver(Protocol):
     """요청 대상자(target)를 엔진이 강제할 허용 범위(Scope)로 바꾼다. 못 바꾸면 None (BLOCK)."""
 
@@ -201,3 +220,4 @@ class Components:
     target_scope: TargetScopeResolver
     engine: QueryEngine
     validator: ResultValidator
+    judge: QueryJudge | None = None  # None이면 Judge 노드 없이 interpret → engine (B1)

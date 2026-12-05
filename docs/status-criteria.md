@@ -75,7 +75,7 @@ ABSTAIN이 CLARIFY보다 앞선다. 어차피 답할 수 없는 질문에 선택
 
 ## 파이프라인 단계별 판정
 
-앞 단계에서 상태가 정해지면 바로 응답하고, 정해지지 않으면 다음 단계로 넘어간다. 그래서 단계 순서가 곧 우선순위(BLOCK > ABSTAIN > CLARIFY > ANSWER)다. 아래 흐름에 Phase 2의 Semantic RETRY 분기를 포함한다. Judge는 아직 코드에 없고 이슈 #26에서 추가한다.
+앞 단계에서 상태가 정해지면 바로 응답하고, 정해지지 않으면 다음 단계로 넘어간다. 그래서 단계 순서가 곧 우선순위(BLOCK > ABSTAIN > CLARIFY > ANSWER)다. 아래 흐름에 Phase 2의 Semantic RETRY 분기를 포함한다. Judge 노드는 `QUERY_SERVICE_JUDGE=claude`일 때만 들어가고(B2), 끄면(기본, B1) interpret에서 engine으로 바로 간다 (이슈 #26).
 
 예외가 하나 있다. 요청 대상자가 조회 허용 범위 안인지는 engine 단계에서 검사한다(`BLOCK_SCOPE_VIOLATION`). 그래서 허용 범위 밖 대상자에 대해 데이터 기간 밖 기간을 물으면, 앞의 scope 단계에서 `ABSTAIN_OUT_OF_RANGE`로 먼저 끝나서 BLOCK 우선 규칙과 다르게 판정된다. 대상자 범위 검사를 scope 앞으로 옮길지는 아래 팀 합의 목록에 둔다.
 
@@ -87,11 +87,12 @@ flowchart TD
     S -->|걸림| A1(["ABSTAIN"])
     C -->|통과| I["4. interpret · 질의 해석, IR 생성<br/>현서님 PR #35;12·#35;22, 연결 승수님 PR #35;25"]
     C -->|걸림| C1(["CLARIFY"])
-    I -->|RESOLVED| J["5. LLM Judge · 추가 예정<br/>다영 이슈 #35;26"]
+    I -->|RESOLVED| J["5. LLM Judge · 켜면 동작<br/>다영 PR #35;34, 연결 승수님 이슈 #35;26"]
     I -->|RETRY| R
     I -->|사용자 응답| X1(["CLARIFY / BLOCK / ABSTAIN"])
     J -->|통과| E["6. engine · SQL 생성, 실행 전 검사, 실행<br/>준혁님 PR #35;21, 이슈 #35;23"]
     J -->|IR이 모호함| C2(["CLARIFY"])
+    J -->|판정 실패| A3(["ABSTAIN"])
     J -->|재해석 필요| R["retry · 재해석 최대 2번<br/>승수님 PR #35;25"]
     E -->|EXECUTED| V["7. validate_result · 결과 검증<br/>승수님 PR #35;25"]
     E -->|실행 전 검사 실패| R
@@ -106,8 +107,9 @@ flowchart TD
 
 - 해석 오류, 실행 전 검사나 결과 검증 실패가 발생하면 retry 노드가 실패 사유 코드를 쌓고 interpret로 돌아간다.
 - 재해석은 최대 2번이다(`MAX_REINTERPRET_RETRIES`, 처음 포함 최대 3번 실행).
-- 한도를 넘으면 실패한 단계에 따라 `ABSTAIN_SEMANTIC`, `ABSTAIN_PRECHECK_FAILED` 또는 `ABSTAIN_RESULT_INVALID`로 끝나고, 확정되지 않은 답과 표는 내보내지 않는다. Judge가 추가되면 `ABSTAIN_JUDGE_FAILED`도 같은 방식으로 쓴다.
+- 한도를 넘으면 실패한 단계에 따라 `ABSTAIN_SEMANTIC`, `ABSTAIN_PRECHECK_FAILED` 또는 `ABSTAIN_RESULT_INVALID`로 끝나고, Judge 재해석 판정이 한도를 넘으면 `ABSTAIN_JUDGE_FAILED`로 끝난다. 확정되지 않은 답과 표는 내보내지 않는다.
 - 엔진이 BLOCK, CLARIFY, ABSTAIN을 주면 재해석하지 않고 그대로 응답한다. 다시 해석해도 바뀌지 않는 실패이기 때문이다.
+- Judge 재해석 판정은 Judge가 쓴 이유 문장을 feedback으로 넘긴다(시맨틱 실패와 같다). 실행 전 검사와 결과 검증 실패는 사유 코드만 넘긴다.
 - 재해석 때 `SemanticRequest.feedback`과 `attempted_ir`를 함께 보낸다. IR 생성 전 오류는 feedback만 보내며 `previous_ir`에는 최근 ANSWER의 IR을 유지한다.
 
 ## 사유 코드(reason_code)
