@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from semantic_layer.models import QueryIR
+from insurance_common import QueryIR
 
 from query_service.contracts import ReasonCode
 from query_service.judge.claude import Judge
