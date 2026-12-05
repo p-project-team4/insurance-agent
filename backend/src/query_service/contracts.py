@@ -70,6 +70,8 @@ class Evidence(BaseModel):
     applied_rules: list[str] = Field(default_factory=list)
     scope: dict[str, str] = Field(default_factory=dict)
     row_count: int | None = None
+    # True면 행 수 상한에서 잘린 결과다. 이때 row_count는 표시한 행 수이지 전체 건수가 아니다.
+    truncated: bool = False
     empty_reason: EmptyReason | None = None
     validation: list[ValidationItem] = Field(default_factory=list)
     sql: str | None = None

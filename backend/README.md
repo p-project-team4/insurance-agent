@@ -45,7 +45,7 @@ uvicorn query_service.api:app --reload --port 8000
   "clarify_options": ["선택지1", "선택지2"],
   "table": { "columns": ["..."], "rows": [["..."]] },
   "evidence": {
-    "applied_rules": [], "scope": {}, "row_count": 3,
+    "applied_rules": [], "scope": {}, "row_count": 3, "truncated": false,
     "empty_reason": "NO_DATA_IN_RANGE | NO_MATCH | null",
     "validation": [{ "check": "...", "result": "통과" }],
     "sql": "...", "query_ir": {}
@@ -59,6 +59,7 @@ uvicorn query_service.api:app --reload --port 8000
 
 - 컬럼명은 한국어. 엔진이 주는 카탈로그 ID(`claim_count` 등)를 응답 만들 때 `column_labels.py`가 시맨틱 레이어 보험 카탈로그 이름으로 바꾼다. 금액 단위는 컬럼명에 넣는다 (`기록된 보험금 지급액 합계(천원)`). 결과 검증·감사 로그는 ID 그대로다.
 - 날짜는 `"YYYYMM"` 문자열, 금액·건수는 정수, 빈 값은 `null`.
+- 결과가 엔진 행 수 상한(`QUERY_MAX_ROWS`, 기본 10000)을 넘으면 `evidence.truncated=true`. 상태는 ANSWER 그대로이고, `message`에 잘림 안내, `applied_rules`·`validation`에 잘림 표시가 붙는다. 이때 `row_count`는 표시한 행 수이지 전체 건수가 아니다. 합계 검사는 건너뛴다.
 - 화면 전용 필드(view, 대상자 요약)는 따로 두지 않는다. UI는 `evidence.query_ir.group_by`에 월 차원(`_month`)이 있으면 타임라인 탭을 띄운다. `query_ir`는 ANSWER일 때 들어간다.
 
 | 상태 | 의미 | 응답 특징 |
@@ -174,7 +175,7 @@ QUERY_SERVICE_ENGINE=nl2sql uvicorn query_service.api:app --reload  # API 전체
 | `question`, `target` | 입력. `question`은 주민등록번호·전화번호·이메일·카드번호·계좌번호(구분자 포함)·6자리 이상 숫자를 `[MASKED]`로 가려서 남기고, 개인정보 요청으로 차단된 질문(`BLOCK_PII`)은 `[REDACTED:BLOCK_PII]`로 원문을 남기지 않는다. `target`은 가명 ID라 그대로 남긴다 |
 | `status`, `reason_code`, `applied_rules` | 판단 결과 |
 | `node_trace`, `node_ms`, `latency_ms` | 지나간 노드 순서, 노드별·전체 소요 시간(ms) |
-| `query_ir`, `sql`, `row_count`, `empty_reason`, `validation` | 조회 근거 |
+| `query_ir`, `sql`, `row_count`, `truncated`, `empty_reason`, `validation` | 조회 근거 |
 | `retry_count`, `retry_reasons` | 재해석 횟수와 시도별 실패 사유 코드 |
 | `error` | 오류 |
 

@@ -349,6 +349,7 @@ class RuleResultValidator:
     - 표 형식: 모든 행의 값 개수가 컬럼 수와 같다
     - 결과 0건: 원인(empty_reason: NO_MATCH / NO_DATA_IN_RANGE)이 표시돼 있다
     - 컬럼: 허용 컬럼만 있다 (allowed_columns가 있으면), 식별정보 컬럼이 없다
+    - 잘림: 행 수 상한에서 잘렸는지 표시만 한다 (실패 아님). 잘렸으면 합계 검사는 건너뛴다
     - 합계: 세부 값의 합이 전체 합계와 같다 (엔진이 total, total_column을 줄 때)
 
     처음 실패한 검사의 코드를 failure_code로 돌려준다.
@@ -392,6 +393,13 @@ class RuleResultValidator:
             "RESULT_FORBIDDEN_COLUMN",
             f"허용되지 않은 컬럼이 결과에 있습니다: {', '.join(bad)}",
         )
+        # 잘림은 실패가 아니다 (ANSWER로 내보내되 응답에 truncated를 표시한다).
+        checks.append(
+            {
+                "check": "행 수 상한 (잘림 여부)",
+                "result": "잘림: 앞부분만 표시" if result.truncated else PASS,
+            }
+        )
         record(
             "세부 합계 = 전체 합계",
             self._totals_match(result),
@@ -408,6 +416,8 @@ class RuleResultValidator:
     @staticmethod
     def _totals_match(result: EngineResult) -> bool | None:
         if result.total is None or result.total_column is None:
+            return None
+        if result.truncated:  # 일부 행만 있으니 합계를 맞춰 볼 수 없다
             return None
         if result.total_column not in result.columns:
             return False

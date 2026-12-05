@@ -21,9 +21,10 @@ from nl2sql_core.engine import EngineError, QueryOutput  # noqa: E402
 from query_service import wiring  # noqa: E402
 from query_service.adapters.nl2sql import Nl2SqlEngineAdapter  # noqa: E402
 from query_service.api import create_app  # noqa: E402
+from query_service.graph.nodes import TRUNCATED_RULE  # noqa: E402
 from query_service.mocks import MockQueryEngine, mock_components  # noqa: E402
 from query_service.ports import EngineStatus, QueryIR, Scope  # noqa: E402
-from query_service.service import QueryService  # noqa: E402
+from query_service.service import TRUNCATED_MESSAGE, QueryService  # noqa: E402
 
 SCOPE = Scope(allowed_join_sns=frozenset({101}))
 REQUEST = {"session_id": "s-engine-1", "question": "청구 건수 알려줘", "target": "101"}
@@ -33,8 +34,11 @@ PERIOD = {"start": "2019-01", "end": "2019-12", "date_type": "accident_month"}
 class FakeExecutor:
     """nl2sql_core.engine.Executor 와 같은 모양의 가짜 실행기 (DB 대신)."""
 
-    def __init__(self, rows=((3,),), span=("201806", "202006"), error=None) -> None:
+    def __init__(
+        self, rows=((3,),), span=("201806", "202006"), error=None, truncated=False
+    ) -> None:
         self.rows = [tuple(r) for r in rows]
+        self.truncated = truncated
         self.span = span
         self.error = error
         self.calls: list[tuple[str, list]] = []
@@ -50,7 +54,7 @@ class FakeExecutor:
         if self.error:
             raise self.error
         self.calls.append((sql, list(params)))
-        return QueryOutput(["claim_count"], self.rows)
+        return QueryOutput(["claim_count"], self.rows, self.truncated)
 
 
 def ir(**kwargs) -> QueryIR:
@@ -121,6 +125,26 @@ def test_mock_interpreter_ir_reaches_engine_and_answers() -> None:
     assert body["status"] == "ANSWER", body
     assert body["table"] == {"columns": ["보험금 청구 건수"], "rows": [[7]]}
     assert ex.calls and 101 in ex.calls[0][1]
+
+
+def test_truncated_result_reaches_response() -> None:
+    # 엔진이 행 수 상한에서 자른 결과: ANSWER는 유지하되 잘림을 응답·근거에 표시한다
+    ex = FakeExecutor(rows=[(1,), (2,)], truncated=True)
+    client = TestClient(create_app(service_with(ex)))
+    body = client.post("/query", json=REQUEST).json()
+    assert body["status"] == "ANSWER", body
+    ev = body["evidence"]
+    assert ev["truncated"] is True and ev["row_count"] == 2
+    assert TRUNCATED_RULE in ev["applied_rules"]
+    assert {"check": "행 수 상한 (잘림 여부)", "result": "잘림: 앞부분만 표시"} in ev["validation"]
+    assert body["message"] == TRUNCATED_MESSAGE
+
+
+def test_not_truncated_result_has_flag_false() -> None:
+    client = TestClient(create_app(service_with(FakeExecutor())))
+    body = client.post("/query", json=REQUEST).json()
+    assert body["evidence"]["truncated"] is False
+    assert body["message"] is None
 
 
 def test_db_error_becomes_http_500_error() -> None:

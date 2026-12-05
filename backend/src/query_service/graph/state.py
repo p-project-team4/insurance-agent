@@ -35,6 +35,7 @@ LOG_FIELDS = (
     "query_ir",
     "sql",
     "row_count",
+    "truncated",
     "empty_reason",
     "validation",
     "retry_count",
@@ -86,6 +87,7 @@ class GraphState(TypedDict, total=False):
     sql: str | None
     query_ir: dict[str, Any] | None
     row_count: int | None
+    truncated: bool  # 엔진이 행 수 상한(QUERY_MAX_ROWS)에서 결과를 잘랐는지
     empty_reason: str | None
     applied_rules: list[str]
     scope: dict[str, str]
@@ -148,6 +150,7 @@ def new_attempt_state() -> dict[str, Any]:
         "sql": None,
         "query_ir": None,
         "row_count": None,
+        "truncated": False,
         "empty_reason": None,
         "applied_rules": [],
         "scope": {},

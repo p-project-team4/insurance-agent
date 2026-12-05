@@ -74,8 +74,15 @@ class QueryService:
         return to_response(state)
 
 
+# ANSWER인데 결과가 잘렸을 때 사용자에게 보여 줄 안내
+TRUNCATED_MESSAGE = (
+    "결과가 너무 많아 앞부분만 표시했습니다. 기간이나 조건을 좁혀 다시 물어봐 주세요."
+)
+
+
 def to_response(state: dict[str, Any]) -> QueryResponse:
     status = Status(state["status"])
+    truncated = status is Status.ANSWER and bool(state.get("truncated"))
     table = None
     # BLOCK이면 표를 절대 내보내지 않는다 (UI 규칙과 같음).
     if status is Status.ANSWER and state.get("columns"):
@@ -84,7 +91,7 @@ def to_response(state: dict[str, Any]) -> QueryResponse:
     return QueryResponse(
         status=status,
         answer=state.get("answer") or "",
-        message=state.get("message"),
+        message=state.get("message") or (TRUNCATED_MESSAGE if truncated else None),
         clarify_options=state.get("clarify_options") or [],
         table=table,
         evidence=Evidence(
@@ -92,6 +99,7 @@ def to_response(state: dict[str, Any]) -> QueryResponse:
             applied_rules=state.get("applied_rules") or [],
             scope=state.get("scope") or {},
             row_count=state.get("row_count"),
+            truncated=truncated,
             empty_reason=state.get("empty_reason"),
             validation=[ValidationItem(**v) for v in state.get("validation") or []],
             # SQL·Query IR은 ANSWER일 때만 보여준다 (재시도 끝 ABSTAIN이면 로그에만 남는다)
