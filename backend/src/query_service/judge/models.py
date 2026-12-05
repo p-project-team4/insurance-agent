@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
+from insurance_common import QueryIR
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from semantic_layer.models import QueryIR
 
 # Judge가 찾는 오류 5종. 사유 코드가 아니라 판정 결과의 별도 필드다 (docs/status-criteria.md).
 ErrorType = Literal[
