@@ -39,7 +39,9 @@ class SemanticResult(Model):
     def check_status(self):
         if (self.status == "RESOLVED") != (self.query_ir is not None):
             raise ValueError("RESOLVED에만 Query IR이 필요합니다.")
-        if (self.clarify_options or self.pending_conditions) and self.status != "CLARIFY":
+        if self.pending_conditions and self.status not in ("CLARIFY", "RESOLVED"):
+            raise ValueError("부분 조건은 해석 또는 재질문에만 포함할 수 있습니다.")
+        if self.clarify_options and self.status != "CLARIFY":
             raise ValueError("미결 조건과 선택지는 CLARIFY에만 포함할 수 있습니다.")
         if self.status == "CLARIFY" and not (self.clarification or "").strip():
             raise ValueError("CLARIFY에는 재질문이 필요합니다.")

@@ -6,13 +6,42 @@ from typing import Self
 
 from pydantic import Field
 
-from .intent import IntentConditions, Model
+from .intent import (
+    CalendarMonth,
+    CalendarYear,
+    IntentConditions,
+    Model,
+    MonthRange,
+    TimeExpression,
+)
 
 
 class ClarificationPrompt(Model):
     message: str
     requires_input: bool = False
     options: list[str] = Field(default_factory=list)
+
+    def proposal(self) -> str | None:
+        if self.requires_input or len(self.options) > 1:
+            return None
+        if self.options:
+            option = self.options[0]
+            return (
+                option
+                if re.search(_VALUE, option) and not _OPEN_QUESTION.search(option)
+                else None
+            )
+        sentences = [
+            s.strip()
+            for s in re.split(r"(?<=[.!?？])\s+|[\n]+", self.message)
+            if s.strip()
+        ]
+        if not sentences or any("?" in s or "？" in s for s in sentences[:-1]):
+            return None
+        last = sentences[-1]
+        return (
+            last if _PROPOSAL.search(last) and not _OPEN_QUESTION.search(last) else None
+        )
 
     def map_text(self, transform: Callable[[str], str]) -> Self:
         return ClarificationPrompt(
@@ -59,20 +88,21 @@ class PendingClarification(Model):
             )
         return self
 
+    def user_evidence(self, reply: str) -> list[str]:
+        """Original request and effective user replies, in conversation order."""
+        kind, selected = short_reply(reply, self)
+        if kind == "confirm" and not self.prompt.options:
+            selected = self.prompt.proposal()
+        return [
+            self.original_question,
+            *(turn.reply for turn in self.exchanges),
+            selected,
+        ]
+
     def policy_inputs(self, reply: str) -> Iterator[str]:
-        # One view joins user fragments; the other includes clarification proposals.
-        users = [self.original_question]
-        conversation = [self.original_question]
-        for turn in [
-            *self.exchanges,
-            ClarificationExchange(prompt=self.prompt, reply=reply),
-        ]:
-            users.append(turn.reply)
-            conversation.extend([turn.prompt.message, *turn.prompt.options, turn.reply])
-        yield " ".join(users)
-        yield " ".join(conversation)
-        # Check each field too: anchored rules can stop matching inside a longer text.
-        yield from conversation
+        evidence = self.user_evidence(reply)
+        yield from evidence
+        yield " ".join(evidence)
 
     def with_reply(
         self,
@@ -80,13 +110,13 @@ class PendingClarification(Model):
         prompt: ClarificationPrompt,
         conditions: IntentConditions | None,
     ) -> Self:
-        kind, selected = short_reply(reply, self)
+        kind, _ = short_reply(reply, self)
         if kind == "unspecified" and prompt == self.prompt:
             return self
         answered = self.for_choice(reply).prompt
         exchanges = [
             *self.exchanges,
-            ClarificationExchange(prompt=answered, reply=selected),
+            ClarificationExchange(prompt=answered, reply=self.user_evidence(reply)[-1]),
         ]
         return self.model_copy(
             update={
@@ -95,6 +125,61 @@ class PendingClarification(Model):
                 "conditions": conditions if conditions is not None else self.conditions,
             }
         )
+
+
+# A legacy producer may only supply a question. Accept an unambiguous proposal to
+# use a named measure, role, date basis or literal period; otherwise ask for a value.
+_VALUE = r"(?:건수|지급액|합계|피보험자|피해자|사고월|지급월|[0-9]{4}년|[0-9]{1,2}월)"
+_PROPOSAL = re.compile(
+    _VALUE
+    + r"(?:\s*기준)?(?:으?로|을|를|만|가|이)?\s*(?:조회|집계|확인)?\s*(?:할까요|볼까요|맞나요|맞습니까|인가요)\s*[?？.]?$"
+)
+_OPEN_QUESTION = re.compile(r"어느|어떤|언제|무엇|뭐|몇|또는|아니면|혹은|중에서|중에")
+_DATE = re.compile(
+    r"(?<![0-9])([0-9]{4})(?:\s*년(?:\s*([0-9]{1,2})\s*월)?|[-.]([0-9]{2})(?![-.0-9]))"
+)
+_MONTH = re.compile(r"(?<![0-9])([0-9]{1,2})\s*월")
+_PERIOD_DETAIL = re.compile(
+    r"부터|까지|이후|이전|이래|전후|상반기|하반기|분기|최근|작년|올해|지난|연초|연말|말고|제외|아닌|[~∼]|[0-9]\s*일|년\s*[초말]"
+)
+
+
+def calendar_literal(
+    text: str, prior: TimeExpression | None = None
+) -> TimeExpression | None:
+    """Read bounded calendar literals only. Leave qualifications and alternatives open."""
+    matches = list(_DATE.finditer(text))
+    if len(matches) == 2 and re.fullmatch(
+        r"\s*(?:부터|~|∼)\s*", text[matches[0].end() : matches[1].start()]
+    ):
+        bounds = []
+        for match, default_month in zip(matches, (1, 12), strict=True):
+            year, korean_month, iso_month = match.groups()
+            month = int(korean_month or iso_month or default_month)
+            if not int(year) or not 1 <= month <= 12:
+                return None
+            bounds.append(f"{year}-{month:02}")
+        remainder = text[: matches[0].start()] + text[matches[1].end() :].removeprefix(
+            "까지"
+        )
+        if bounds[0] <= bounds[1] and not _PERIOD_DETAIL.search(remainder):
+            return MonthRange(kind="range", start=bounds[0], end=bounds[1])
+    if _PERIOD_DETAIL.search(text) or len(matches) > 1 or len(_MONTH.findall(text)) > 1:
+        return None
+    if matches:
+        year, korean_month, iso_month = matches[0].groups()
+        month = korean_month or iso_month
+        if not int(year):
+            return None
+        if not month:
+            return CalendarYear(kind="year", year=int(year))
+    elif isinstance(prior, CalendarYear) and (month_match := _MONTH.search(text)):
+        year, month = str(prior.year), month_match[1]
+    else:
+        return None
+    if 1 <= int(month) <= 12:
+        return CalendarMonth(kind="month", month=f"{year}-{int(month):02}")
+    return None
 
 
 def short_reply(question: str, pending: PendingClarification | None):
@@ -128,7 +213,7 @@ def short_reply(question: str, pending: PendingClarification | None):
             return "choice", options[index - 1]
         return "unspecified", question
     if word in {"네", "예", "응", "그래", "맞아", "맞아요", "좋아요", "동의합니다"}:
-        if not pending or pending.prompt.requires_input or len(options) > 1:
+        if not pending or not pending.prompt.proposal():
             return "unspecified", question
         return "confirm", options[0] if options else question
     return None, question

@@ -9,7 +9,7 @@ from yaml.constructor import ConstructorError
 from yaml.nodes import MappingNode
 
 from .catalog_models import CATALOG_SECTIONS, LogicalCatalog
-from .clarification import short_reply
+from .clarification import calendar_literal, short_reply
 from .intent import IntentConditions, InterpretedIntent, MonthRange
 from .models import SemanticRequest, SemanticResult
 from .processing import normalize, validate_handlers
@@ -104,9 +104,124 @@ def _conditions(
             if period
             else None
         )
+    if (
+        not request.pending_clarification
+        and not intent.inherit
+        and not (intent.time_expression and intent.time_expression.kind == "inherit")
+    ):
+        fields["time_expression"] = calendar_literal(request.question)
     if request.pending_clarification or any(fields.values()):
         return IntentConditions(**fields)
     return None
+
+
+_PERIOD_HINT = re.compile(
+    r"년|개월|[0-9]월|기간|분기|최근|작년|올해|지난|[0-9]{4}-[0-9]{2}"
+)
+_CLEAR_PERIOD = re.compile(r"기간.{0,12}(?:빼|제외|다시 지정|새로 지정)")
+_EDIT_HINTS = {
+    "group_by": r"별|그룹|구분|단위|묶",
+    "dimensions": r"별|항목|표시|구분",
+    "role": r"역할|피보험자|피해자",
+    "time_dimension": r"기준|사고월|지급월|계약월",
+    "metrics": r"건수|몇 건|지급액|보험금|금액|합계",
+}
+
+
+# Only pin a resolved candidate's slot at a downstream stop when the utterance
+# names its value. The model may have supplied other slots or catalog defaults.
+_SLOT_TERMS = {
+    "paid_amount_sum": r"지급액\s*합계|지급액의?\s*합",
+    "accident_count": r"사고\s*(?:건수|몇\s*건)",
+    "claim_count": r"청구\s*(?:건수|몇\s*건)",
+    "investigated_claim_count": r"지급조사.{0,12}청구\s*건수",
+    "insured": r"피보험자",
+    "victim": r"피해자",
+    "payment_month": r"지급월",
+    "accident_month": r"사고월",
+}
+
+
+def _names_slot(value, evidence: str) -> bool:
+    values = value if isinstance(value, list) else [value]
+    return bool(values) and all(
+        item in _SLOT_TERMS and re.search(_SLOT_TERMS[item], evidence)
+        for item in values
+    )
+
+
+def _clarify_period(conditions: IntentConditions) -> SemanticResult:
+    return SemanticResult(
+        status="CLARIFY",
+        clarification="조회할 기간을 연도 또는 시작월과 종료월로 지정해 주세요.",
+        requires_input=True,
+        pending_conditions=conditions.model_copy(update={"time_expression": None}),
+    )
+
+
+def _continue_intent(request, intent, kind):
+    pending = request.pending_clarification
+    evidence = pending.user_evidence(request.question)[-1]
+    prior = pending.conditions
+    edits = set(intent.changed_conditions)
+    updates = {}
+    for field, pattern in _EDIT_HINTS.items():
+        known = getattr(prior, field)
+        if not known:
+            continue
+        candidate = getattr(intent, field)
+        if candidate != known and _names_slot(candidate, evidence):
+            continue
+        if field in edits and candidate != known:
+            removal = (
+                not candidate
+                and re.search(pattern, evidence)
+                and re.search(r"없이|빼|제외|해제", evidence)
+            )
+            if removal:
+                continue
+            return SemanticResult(
+                status="CLARIFY",
+                clarification="변경할 조회 조건을 지정해 주세요.",
+                requires_input=True,
+                pending_conditions=prior,
+            )
+        updates[field] = known
+
+    old = prior.time_expression
+    literal = calendar_literal(evidence, old)
+    if literal:
+        updates["time_expression"] = literal
+    elif _CLEAR_PERIOD.search(evidence):
+        updates["time_expression"] = None
+    elif _PERIOD_HINT.search(evidence) and (
+        old != intent.time_expression
+        or re.search(r"[0-9]|최근|지난|작년|올해|분기", evidence)
+    ):
+        # A period was mentioned, but resolving a conflicting range or relative
+        # phrase requires more information than a change flag.
+        return _clarify_period(prior)
+    elif old is not None:
+        if kind is None and intent.time_expression not in (None, old):
+            return _clarify_period(prior)
+        updates["time_expression"] = old
+    elif intent.time_expression is not None and not _PERIOD_HINT.search(evidence):
+        return _clarify_period(prior)
+    updates["inherit"] = [field for field in intent.inherit if field not in updates]
+    return intent.model_copy(update=updates)
+
+
+def redact_target_mentions(text: str, target_id: str) -> str:
+    text = _TARGET_MENTION.sub("선택한 조사 대상", text)
+    return re.sub(
+        r"(?<![A-Za-z0-9_-])"
+        + re.escape(target_id)
+        + r"(가|이|의|를|을|에게|는|은)(?=\s|$)",
+        lambda m: (
+            "선택한 조사 대상" + {"가": "이", "를": "을", "는": "은"}.get(m[1], m[1])
+        ),
+        text,
+    )
 
 
 def check_request_target(request: SemanticRequest) -> SemanticRequest | SemanticResult:
@@ -134,7 +249,11 @@ def check_request_target(request: SemanticRequest) -> SemanticRequest | Semantic
             return SemanticResult(
                 status="BLOCK", reason="선택한 조사 대상만 조회할 수 있습니다."
             )
-        if not targets and _UNSPECIFIED_TARGET_CHANGE.search(text):
+        if (
+            text == request.question
+            and not targets
+            and _UNSPECIFIED_TARGET_CHANGE.search(text)
+        ):
             return SemanticResult(
                 status="CLARIFY",
                 clarification="조회하려는 조사 대상을 화면에서 지정해 주세요.",
@@ -155,6 +274,7 @@ def resolve(
     *,
     catalog_dir: Path = INSURANCE_CATALOG,
     today: date | None = None,
+    defer_new_question: bool = False,
 ) -> SemanticResult:
     pending = request.pending_clarification
     if pending and pending.target_id != request.target_id:
@@ -218,6 +338,11 @@ def resolve(
     if pending and intent.pending_action == "cancel":
         return SemanticResult(status="ABSTAIN", reason="조회 요청을 취소했습니다.")
     if pending and kind is None and intent.pending_action == "new_question":
+        if defer_new_question:
+            # The graph checkpoints abandonment before invoking the fresh interpreter.
+            return SemanticResult(
+                status="RETRY", starts_new_question=True, reason="독립 질문 재해석"
+            )
         # Interpret the independent question in isolation, even if the first output mixed contexts.
         fresh = request.model_copy(
             update={
@@ -239,14 +364,22 @@ def resolve(
             reason="현재 입력이 미결 질문의 답인지 새 질문인지 구분해 주세요.",
         )
     if pending and intent.status in ("RESOLVED", "CLARIFY"):
-        updates = {
-            name: value
-            for name in IntentConditions.model_fields
-            if (value := getattr(pending.conditions, name))
-            and name not in intent.changed_conditions
-        }
-        updates["inherit"] = [name for name in intent.inherit if name not in updates]
-        intent = intent.model_copy(update=updates)
+        if _UNSPECIFIED_TARGET_CHANGE.search(pending.original_question):
+            return SemanticResult(
+                status="CLARIFY",
+                requires_input=True,
+                clarification="조회하려는 조사 대상을 화면에서 지정해 주세요.",
+            )
+        merged = _continue_intent(request, intent, kind)
+        if isinstance(merged, SemanticResult):
+            return merged
+        intent = merged
+    elif intent.status == "CLARIFY":
+        # A legacy producer can return just a prompt. Literal calendar conditions
+        # belong to the user even when absent from the model's structured output.
+        literal = calendar_literal(request.question)
+        if intent.time_expression is None or intent.time_expression.kind != "inherit":
+            intent = intent.model_copy(update={"time_expression": literal})
     for rule_id in intent.applied_rules:
         rule = catalog.rules.get(rule_id)
         if rule is None or rule.executor != "llm" or rule.status != "active":
@@ -281,4 +414,31 @@ def resolve(
                 "requires_input": True,
             }
         )
+    if result.status == "RESOLVED":
+        # Downstream CLARIFY may reject the candidate. Carry only grounded period
+        # evidence and already established dialogue slots, never copy the candidate IR.
+        saved = pending.conditions.model_copy() if pending else IntentConditions()
+        literal = calendar_literal(request.question, saved.time_expression)
+        if literal or pending:
+            saved = saved.model_copy(
+                update={
+                    "time_expression": intent.time_expression if pending else literal
+                }
+            )
+        evidence = (
+            pending.user_evidence(request.question)[-1] if pending else request.question
+        )
+        saved = saved.model_copy(
+            update={
+                field: getattr(intent, field)
+                for field, pattern in _EDIT_HINTS.items()
+                if _names_slot(getattr(intent, field), evidence)
+                or (
+                    field in intent.changed_conditions
+                    and not getattr(intent, field)
+                    and re.search(pattern, evidence)
+                )
+            }
+        )
+        return result.model_copy(update={"pending_conditions": saved})
     return result

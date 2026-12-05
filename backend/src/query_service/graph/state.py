@@ -84,6 +84,7 @@ class GraphState(TypedDict, total=False):
     # ---- 해석 결과 (interpret 노드가 채움, query_ir는 아래 조회 결과와 같이 씀)
     requires_input: bool
     pending_conditions: dict[str, Any] | None
+    pending_policy_stop: dict[str, Any] | None
     detected_clarification: dict[str, Any] | None
     fresh_question: bool
     semantic: dict[str, Any] | None
@@ -132,6 +133,7 @@ def new_turn_state(session_id: str, question: str, target: str | None, turn: int
         "session_id": session_id,
         "fresh_question": False,
         "detected_clarification": None,
+        "pending_policy_stop": None,
         "request_id": uuid.uuid4().hex,
         "turn": turn,
         "received_at": datetime.now(UTC).isoformat(timespec="milliseconds"),

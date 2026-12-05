@@ -15,7 +15,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 from pydantic import ValidationError
-from semantic_layer.service import BUNDLED_CATALOG, INSURANCE_CATALOG, load_catalog
+from semantic_layer.claude import contains_private_value
+from semantic_layer.service import (
+    BUNDLED_CATALOG,
+    INSURANCE_CATALOG,
+    load_catalog,
+    redact_target_mentions,
+)
 
 from query_service.judge.models import JudgeRequest, JudgeVerdict
 from query_service.judge.prompt import build_judge_prompt
@@ -63,9 +69,21 @@ def claude_judge(
     output_config = _output_config()
 
     def judge(request: JudgeRequest) -> JudgeVerdict | None:
-        payload = request.model_dump_json(
-            include={"question": True, "query_ir": IR_FIELDS, "previous_ir": IR_FIELDS}
-        )
+        fields = {"question": True, "query_ir": IR_FIELDS, "previous_ir": IR_FIELDS}
+        if request.confirmed_context:
+            fields["confirmed_context"] = True
+            request = request.model_copy(
+                update={
+                    "confirmed_context": [
+                        redact_target_mentions(t, request.query_ir.subject)
+                        for t in request.confirmed_context
+                    ],
+                    "question": redact_target_mentions(request.question, request.query_ir.subject),
+                }
+            )
+        payload = request.model_dump_json(include=fields)
+        if contains_private_value(payload):
+            return None
         message = client.messages.create(
             model=model,
             max_tokens=MAX_TOKENS,

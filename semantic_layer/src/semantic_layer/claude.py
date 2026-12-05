@@ -12,6 +12,7 @@ from .service import (
     Interpreter,
     check_request_target,
     load_catalog,
+    redact_target_mentions,
 )
 
 # Catch recognizable contact/identity values accidentally pasted into a mock query.
@@ -20,6 +21,10 @@ _PRIVATE_VALUE = re.compile(
     r"[\w.+-]+@[\w.-]+\.[\w-]+|(?<!\d)01[016789][ -]?\d{3,4}[ -]?\d{4}(?!\d)"
     r"|(?<!\d)\d{6}[- ]?[1-4]\d{6}(?!\d)"
 )
+
+
+def contains_private_value(text: str) -> bool:
+    return bool(_PRIVATE_VALUE.search(text))
 
 
 def claude_interpreter(
@@ -76,17 +81,8 @@ def claude_interpreter(
                 request = checked
                 pending = checked.pending_clarification
             # Detector options may interpolate the selected ID without a subject label.
-            subject = re.compile(
-                r"(?<![a-zA-Z0-9_-])"
-                + re.escape(request.target_id)
-                + r"(가|이|의|를|을|에게|는|은)(?=\s|$)"
-            )
-
             def redact(text: str) -> str:
-                particles = {"가": "이", "를": "을", "는": "은"}
-                return subject.sub(
-                    lambda m: "선택한 조사 대상" + particles.get(m[1], m[1]), text
-                )
+                return redact_target_mentions(text, request.target_id)
 
             request = request.model_copy(
                 update={
@@ -123,7 +119,7 @@ def claude_interpreter(
                 "attempted_ir": ir_fields,
             }
         )
-        if _PRIVATE_VALUE.search(payload):
+        if contains_private_value(payload):
             return InterpretedIntent(
                 status="BLOCK", reason="모의 조회에 식별정보를 포함할 수 없습니다."
             )

@@ -36,6 +36,7 @@ def to_interpretation(result: SemanticResult) -> Interpretation:
     if result.status == InternalStatus.RESOLVED:
         return Interpretation(
             status=InternalStatus.RESOLVED, query_ir=result.query_ir,
+            pending_conditions=result.pending_conditions,
             applied_rules=list(result.applied_rules), semantic=evidence,
         )
     if result.status == InternalStatus.RETRY:
@@ -95,5 +96,7 @@ class SemanticLayerInterpreter:
             attempted_ir=attempted_ir,
             feedback=feedback,
         )
-        result = resolve(request, self.interpreter, catalog_dir=self.catalog_dir)
+        result = resolve(
+            request, self.interpreter, catalog_dir=self.catalog_dir, defer_new_question=True
+        )
         return replace(to_interpretation(result), starts_new_question=result.starts_new_question)

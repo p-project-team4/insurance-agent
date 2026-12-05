@@ -189,7 +189,12 @@ class QueryJudge(Protocol):
     """
 
     def check(
-        self, question: str, query_ir: QueryIR, previous_ir: QueryIR | None = None
+        self,
+        question: str,
+        query_ir: QueryIR,
+        previous_ir: QueryIR | None = None,
+        *,
+        confirmed_context: list[str] | None = None,
     ) -> JudgeDecision: ...
 
 

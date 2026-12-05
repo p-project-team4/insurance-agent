@@ -68,7 +68,17 @@ class JudgeService:
         self.judge = judge
 
     def check(
-        self, question: str, query_ir: QueryIR, previous_ir: QueryIR | None = None
+        self,
+        question: str,
+        query_ir: QueryIR,
+        previous_ir: QueryIR | None = None,
+        *,
+        confirmed_context: list[str] | None = None,
     ) -> JudgeDecision:
-        request = JudgeRequest(question=question, query_ir=query_ir, previous_ir=previous_ir)
+        request = JudgeRequest(
+            question=question,
+            query_ir=query_ir,
+            previous_ir=previous_ir,
+            confirmed_context=confirmed_context or [],
+        )
         return decide(self.judge(request))

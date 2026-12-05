@@ -26,7 +26,7 @@ assert result.query_ir.period.start == "2020-01"
 
 성공 조회에서 역할만 바꾸는 후속 질문은 이전 지표, 표시 항목, 그룹, 기간과 기간 기준을 계승한다. 그룹 없는 전체 합계를 명시하면 표시 항목과 그룹을 계승하지 않는다.
 
-같은 세션·대상의 `CLARIFY` 뒤에는 Backend가 다음 `SemanticRequest.pending_clarification`에 원 질문, 최신 확인 문장과 선택지, 앞선 확인 응답, 부분 조건을 전달한다. 이때 `previous_ir`는 비운다. 자유 응답에 대해 해석기는 `pending_action`으로 계속·새 질문·취소를 구분한다. 사용자가 명시적으로 바꾼 기존 조건은 `changed_conditions`로 표시한다. 새 질문은 미결 맥락을 비운 뒤 독립적으로 해석한다.
+같은 세션·대상의 `CLARIFY` 뒤에는 Backend가 다음 `SemanticRequest.pending_clarification`에 원 질문, 최신 확인 문장과 선택지, 앞선 확인 응답, 부분 조건을 전달한다. 이때 `previous_ir`는 비운다. 자유 응답에 대해 해석기는 `pending_action`으로 계속·새 질문·취소를 구분한다. 해석기가 제시한 `changed_conditions`는 변경 후보다. 확인 응답에 적힌 연도·월·범위를 우선하고, 기간 변경의 근거가 모호하면 다시 묻는다. 독립 질문으로 전환하면 체크포인트의 미결 상태를 비운 뒤 새 해석을 시작한다.
 
 ## 결과 처리
 
@@ -39,7 +39,7 @@ assert result.query_ir.period.start == "2020-01"
 
 `applied_rules`는 호환용 목록이다. `semantic_rules`는 모델이 참고했다고 보고한 의미 규칙, `default_rules`는 실제 적용한 기본값, `constraint_rules`는 통과한 검사다. `time_basis`에는 사용자 지정, 계승, 데이터 기준월 또는 현재 날짜를 기록한다. Backend는 구조화된 근거를 `evidence.semantic`에 담는다. 재시도 시작 시 이전 표·SQL·답변을 비운다. 성공한 턴만 다음 대화의 previous_ir를 갱신한다.
 
-Backend의 `QueryInterpreter.interpret` 포트는 최초 시도에 `attempted_ir=None`을 전달한다. 미결 확인을 처리하는 구현체는 추가 키워드 `pending_clarification`을 받는다. 이 객체에는 실행 가능한 IR이 없다.
+Backend의 `QueryInterpreter.interpret` 포트는 최초 시도에 `attempted_ir=None`을 전달한다. 미결 확인을 처리하는 구현체는 추가 키워드 `pending_clarification`을 받는다. 이 객체에는 실행 가능한 IR이 없다. Judge의 선택 입력 `confirmed_context`는 원 질문과 실제로 선택·확인한 내용 및 정정을 순서대로 담는다. 대상 표기는 정리하고 후보 IR은 별도 필드에 전달한다.
 
 ## 패키지와 외부 호출
 

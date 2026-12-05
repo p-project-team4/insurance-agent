@@ -29,9 +29,11 @@ from typing import Any
 from semantic_layer.clarification import (
     ClarificationPrompt,
     PendingClarification,
+    calendar_literal,
     short_reply,
 )
 from semantic_layer.intent import IntentConditions
+from semantic_layer.service import redact_target_mentions
 
 from query_service.contracts import InternalStatus, ReasonCode, Status
 from query_service.graph.state import GraphState, Turn, new_attempt_state
@@ -179,13 +181,22 @@ def make_nodes(
         question = state["question"]
         history = current_history(state)
         pending = pending_for(state)
-        texts = [question]
-        if pending and short_reply(question, pending)[0] != "cancel":
-            texts.extend(pending.for_choice(question).policy_inputs(question))
-        for text in texts:
+        decision = checker.check(question, state.get("target"), history)
+        if decision.hit:
+            return _decision_update(status, decision)
+        if pending is None:
+            return {}
+        kind, _ = short_reply(question, pending)
+        if kind == "cancel":
+            return {}
+        for text in pending.policy_inputs(question):
             decision = checker.check(text, state.get("target"), history)
             if decision.hit:
-                return _decision_update(status, decision)
+                stop = _decision_update(status, decision)
+                # An option or bare fragment cannot be a self-contained new query.
+                if kind or len(question.split()) == 1:
+                    return stop
+                return {"pending_policy_stop": state.get("pending_policy_stop") or stop}
         return {}
 
     def guard(state: GraphState) -> dict[str, Any]:
@@ -239,15 +250,40 @@ def make_nodes(
     def interpret(state: GraphState) -> dict[str, Any]:
         pending = pending_for(state)
         attempted = state.get("attempted_ir")
+        context = pending
+        history = current_history(state)
+        if pending and state.get("pending_policy_stop"):
+            # Only the current utterance passed policy. Never send the flagged
+            # combination for classification. A continuation gets the held stop.
+            context = PendingClarification(
+                target_id=pending.target_id,
+                original_question="",
+                prompt=ClarificationPrompt(message=""),
+            )
+            history = []
+        elif state.get("fresh_question"):
+            history = []
         i = c.interpreter.interpret(
             state["question"],
             state.get("target"),
-            current_history(state),
+            history,
             previous_for_turn(state),
             list(state.get("feedback", [])),
             attempted_ir=QueryIR.model_validate(attempted) if attempted else None,
-            **({"pending_clarification": pending} if pending else {}),
+            **({"pending_clarification": context} if context else {}),
         )
+        if pending and i.starts_new_question:
+            return {
+                "pending_clarification": None,
+                "fresh_question": True,
+                "pending_policy_stop": None,
+                "attempted_ir": None,
+                "feedback": [],
+                "failure": None,
+                "query_ir": None,
+            }
+        if stop := state.get("pending_policy_stop"):
+            return stop
         # Dates can be supplied in pieces ("2018년 사고 건수", then "3월만").
         # Present the resolved dates to the same scope policy before executing.
         if pending and i.resolved and not i.starts_new_question and i.query_ir.period:
@@ -265,8 +301,6 @@ def make_nodes(
         detected = state.get("detected_clarification")
         if detected and (i.resolved or i.status == Status.CLARIFY):
             update = dict(detected)
-        if i.starts_new_question:
-            update["fresh_question"] = True
         if i.requires_input and not detected:
             update["requires_input"] = True
         if i.pending_conditions is not None:
@@ -276,10 +310,21 @@ def make_nodes(
     def judge(state: GraphState) -> dict[str, Any]:
         """IR이 질문의 뜻과 같은지 SQL을 만들기 전에 판정한다 (#26). 실행 결과는 넘기지 않는다."""
         assert c.judge is not None
+        pending = pending_for(state)
+        question = state["question"]
+        extra = {}
+        if pending:
+            evidence = [
+                redact_target_mentions(t, pending.target_id)
+                for t in pending.user_evidence(question)
+            ]
+            extra["confirmed_context"] = evidence
+            question = redact_target_mentions(question, pending.target_id)
         d = c.judge.check(
-            state["question"],
+            question,
             QueryIR.model_validate(state["query_ir"]),
             previous_for_turn(state),
+            **extra,
         )
         # 감사 로그용 기록. Judge가 쓴 이유 문장은 질문을 그대로 옮길 수 있어서 남기지 않는다
         # (감사 로그는 question 필드만 마스킹한다, #52 리뷰). 판정 종류와 오류 종류만 남긴다.
@@ -312,6 +357,19 @@ def make_nodes(
             rows=[],
             sql=None,
         )
+        if status == Status.CLARIFY and state.get("pending_conditions"):
+            conditions = dict(state["pending_conditions"])
+            disputed = {
+                "TIME_BASIS_CONFUSION": ("time_dimension",),
+                "METRIC_CONFUSION": ("metrics",),
+                "AGGREGATION_ERROR": ("dimensions", "group_by"),
+                "FILTER_MISSING": ("role", "time_dimension"),
+                "EXTRA_CONDITION": ("role", "time_dimension", "group_by", "dimensions", "metrics"),
+            }
+            for error in d.error_types:
+                for field in disputed.get(error, ()):
+                    conditions.pop(field, None)
+            update["pending_conditions"] = conditions
         return update
 
     def engine(state: GraphState) -> dict[str, Any]:
@@ -448,7 +506,8 @@ def make_nodes(
                         target_id=target,
                         original_question=state["question"],
                         prompt=prompt,
-                        conditions=conditions or IntentConditions(),
+                        conditions=conditions
+                        or IntentConditions(time_expression=calendar_literal(state["question"])),
                     )
                 update["pending_clarification"] = pending.model_dump(mode="json")
         # 답한 턴의 IR만 다음 턴 맥락(previous_ir)으로 남긴다. 그 밖의 턴은 이전 값을 유지한다.
