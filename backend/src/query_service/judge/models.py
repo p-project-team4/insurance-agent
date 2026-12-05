@@ -55,8 +55,10 @@ class JudgeVerdict(_Model):
             raise ValueError("PASS에는 오류 종류가 없어야 합니다.")
         if self.verdict == "RETRY" and not self.error_types:
             raise ValueError("RETRY에는 오류 종류가 하나 이상 필요합니다.")
-        if self.verdict == "CLARIFY" and len(self.clarify_options) < 2:
-            raise ValueError("CLARIFY에는 선택지가 2개 이상 필요합니다.")
+        # 같은 선택지가 두 번 들어오면 사용자가 고를 수 없다. 서로 다른 값이 2개 이상이어야 한다.
+        distinct = {option.strip() for option in self.clarify_options if option.strip()}
+        if self.verdict == "CLARIFY" and len(distinct) < 2:
+            raise ValueError("CLARIFY에는 서로 다른 선택지가 2개 이상 필요합니다.")
         if self.verdict != "CLARIFY" and self.clarify_options:
             raise ValueError("선택지는 CLARIFY에서만 씁니다.")
         return self

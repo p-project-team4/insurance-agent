@@ -33,6 +33,7 @@ LOG_FIELDS = (
     "node_ms",
     "applied_rules",
     "query_ir",
+    "judge",
     "sql",
     "row_count",
     "truncated",
@@ -102,6 +103,11 @@ class GraphState(TypedDict, total=False):
     retry_reasons: list[str]  # 시도별 실패 사유 코드. 다음 시도의 엔진 feedback으로 넘긴다
     failure: dict[str, str] | None  # 이번 시도의 실패 {"stage", "code", "message"}
 
+    # ---- LLM Judge (judge 노드가 켜져 있을 때만 채움, #26)
+    # 시도마다 판정 {"query_ir", "action", "error_types", "message"}를 쌓는다.
+    # 평가 하네스(#28)에서 Judge 판정을 집계할 때 쓴다.
+    judge: list[dict[str, Any]]
+
     # ---- 실행 기록 (로그용)
     node_trace: list[str]  # 지나간 노드 이름 순서 (턴마다 초기화)
     node_ms: dict[str, float]  # 노드별 소요 시간(ms)
@@ -132,6 +138,7 @@ def new_turn_state(session_id: str, question: str, target: str | None, turn: int
         "retry_count": 0,
         "retry_reasons": [],
         "failure": None,
+        "judge": [],
         "node_trace": [],
         "node_ms": {},
         "error": None,

@@ -44,9 +44,15 @@ def build_graph(
     g.add_conditional_edges("guard", route_after("scope"), ["respond", "scope"])
     g.add_conditional_edges("scope", route_after("clarify"), ["respond", "clarify"])
     g.add_conditional_edges("clarify", route_after("interpret"), ["respond", "interpret"])
+    # Judge(B2)가 켜져 있으면 interpret → judge → engine, 꺼져 있으면(B1) interpret → engine.
+    after_interpret = "judge" if "judge" in nodes else "engine"
     g.add_conditional_edges(
-        "interpret", route_after_check("engine"), ["respond", "retry", "engine"]
+        "interpret", route_after_check(after_interpret), ["respond", "retry", after_interpret]
     )
+    if "judge" in nodes:
+        g.add_conditional_edges(
+            "judge", route_after_check("engine"), ["respond", "retry", "engine"]
+        )
     g.add_conditional_edges(
         "engine", route_after_check("validate_result"), ["respond", "retry", "validate_result"]
     )
