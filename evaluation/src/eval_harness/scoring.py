@@ -55,19 +55,39 @@ class Score(BaseModel):
     reason_code: str | None = None
 
 
+def _number_key(text: str) -> tuple[str, str]:
+    """숫자의 비교 키. 값이 같으면 키가 같고(1000, 1000.0, 1E+3), 값이 다르면 키가 다르다.
+
+    Decimal.normalize()는 28자리에서 반올림해 큰 정수를 같은 값으로 만들 수 있어서 쓰지 않는다.
+    0과 -0.0은 같은 값이므로 같은 키로 만든다.
+    """
+    try:
+        number = Decimal(text)
+    except InvalidOperation:
+        return ("text", text)
+    if not number.is_finite():
+        return ("text", text)
+    if number.is_zero():
+        return ("number", "0")
+    sign, digits, exponent = number.as_tuple()
+    significant = list(digits)
+    while significant[-1] == 0:
+        significant.pop()
+        exponent += 1
+    body = "".join(map(str, significant))
+    return ("number", f"{'-' if sign else ''}{body}e{exponent}")
+
+
 def _normalize(value: Any) -> tuple[str, Any] | None:
     if value is None:
         return None
     if isinstance(value, bool):
         return ("bool", value)
     if isinstance(value, int | float | Decimal):
-        try:
-            return ("number", Decimal(str(value)).normalize())
-        except InvalidOperation:
-            return ("text", str(value))
+        return _number_key(str(value))
     text = str(value).strip()
     if text.isascii() and text.isdigit():
-        return ("number", Decimal(text).normalize())
+        return _number_key(text)
     return ("text", text)
 
 

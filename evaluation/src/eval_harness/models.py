@@ -24,7 +24,7 @@ class _Model(BaseModel):
 class Question(_Model):
     """평가 질문 하나. expected_rows는 기대 상태가 ANSWER일 때만 적는다."""
 
-    id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,40}$")
+    id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,32}$")  # session_id(64자 이하)에 들어간다
     question: str = Field(min_length=1)
     target: str | None = None  # 요청 대상자(가명 차주번호)
     expected_status: Status
@@ -53,7 +53,8 @@ class Outcome(_Model):
     status: Status
     rows: list[list[Any]] = Field(default_factory=list)  # ANSWER일 때의 결과 값
     reason_code: str | None = None
-    seconds: float = 0.0  # 0이면 실행기가 잰 시간으로 채운다
+    # 0이면 실행기가 잰 시간으로 채운다. NaN과 무한대는 JSON으로 남길 수 없어서 받지 않는다.
+    seconds: float = Field(default=0.0, ge=0, allow_inf_nan=False)
     sql: str | None = None
     detail: dict[str, Any] = Field(default_factory=dict)  # 시스템별 부가 기록 (예: Judge 판정)
 

@@ -4,7 +4,7 @@ import pytest
 from insurance_common import Status
 from pydantic import ValidationError
 
-from eval_harness import Question, load_questions
+from eval_harness import Outcome, Question, load_questions
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "questions" / "example.yaml"
 
@@ -32,6 +32,17 @@ def test_unknown_field_and_bad_id_are_rejected() -> None:
         Question(id="q4", question="질문", expected_status="BLOCK", answer=1)
     with pytest.raises(ValidationError):
         Question(id="질문 1", question="질문", expected_status="BLOCK")
+
+
+def test_seconds_must_be_a_finite_non_negative_number() -> None:
+    for bad in (float("nan"), float("inf"), -1.0):
+        with pytest.raises(ValidationError):
+            Outcome(status="ANSWER", rows=[[1]], seconds=bad)
+
+
+def test_id_longer_than_32_characters_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Question(id="q" * 33, question="질문", expected_status="BLOCK")
 
 
 def test_example_file_loads() -> None:

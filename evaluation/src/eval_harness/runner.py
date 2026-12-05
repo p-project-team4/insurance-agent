@@ -2,12 +2,16 @@
 
 같은 질문도 실행마다 결과가 달라질 수 있어서 질문마다 repeats번 실행한다.
 실행 한 번은 새 대화(session_id)로 시작하고, 후속 질문이면 setup의 질문을 먼저 묻는다.
-시스템이 예외를 내면 그 실행은 ERROR로 기록하고 다음 실행으로 넘어간다.
+session_id에는 run 호출마다 다른 run_id가 들어가서, 같은 시스템 객체로 run을 다시 불러도
+이전 대화를 이어받지 않는다.
+시스템이 예외를 내면 그 실행은 ERROR로 기록하고 다음 실행으로 넘어간다. 앞 질문(setup)이
+ERROR로 끝나도 그 실행은 ERROR다 (맥락 없이 후속 질문을 묻지 않는다).
 """
 
 from __future__ import annotations
 
 import re
+import secrets
 import time
 from collections.abc import Callable, Sequence
 
@@ -18,7 +22,10 @@ from eval_harness.models import Outcome, Question, System
 from eval_harness.scoring import Score, score
 
 # backend의 session_id 형식(영문, 숫자, 밑줄, 하이픈, 64자 이하)에 맞춘다.
+# 시스템 이름 12 + run_id 8 + 질문 id 32 + 반복 번호 3 + 구분 문자 4 = 최대 59자
 _NAME = re.compile(r"^[A-Za-z0-9_-]{1,12}$")
+_RUN_ID = re.compile(r"^[A-Za-z0-9]{1,8}$")
+MAX_REPEATS = 999
 
 
 class RunResult(BaseModel):
@@ -34,7 +41,13 @@ def _ask(system: System, session_id: str, question: Question, clock: Callable[[]
     started = clock()
     try:
         for earlier in question.setup:
-            system.ask(session_id, earlier, question.target)
+            before = system.ask(session_id, earlier, question.target)
+            if before.status is Status.ERROR:
+                # 앞 질문이 실패했으면 후속 질문은 맥락 없이 묻게 된다. 묻지 않고 오류로 남긴다.
+                detail = {**before.detail, "failed_at": "setup"}
+                return before.model_copy(
+                    update={"detail": detail, "seconds": round(clock() - started, 3)}
+                )
         started = clock()  # 앞 질문에 걸린 시간은 빼고 잰다
         outcome = system.ask(session_id, question.question, question.target)
     except Exception as error:  # noqa: BLE001  한 번의 실패로 전체 평가가 멈추지 않게 한다
@@ -50,9 +63,14 @@ def run(
     questions: Sequence[Question],
     repeats: int = 3,
     clock: Callable[[], float] = time.perf_counter,
+    run_id: str | None = None,
 ) -> list[RunResult]:
-    if repeats < 1:
-        raise ValueError("repeats는 1 이상이어야 합니다.")
+    """run_id를 주지 않으면 호출마다 새로 만든다. 같은 run_id를 다시 쓰면 대화가 이어질 수 있다."""
+    if not 1 <= repeats <= MAX_REPEATS:
+        raise ValueError(f"repeats는 1 이상 {MAX_REPEATS} 이하여야 합니다.")
+    run_id = secrets.token_hex(3) if run_id is None else run_id
+    if not _RUN_ID.match(run_id):
+        raise ValueError(f"run_id는 영문과 숫자 8자 이하입니다: {run_id!r}")
     names = [system.name for system in systems]
     for name in names:
         if not _NAME.match(name):
@@ -64,7 +82,7 @@ def run(
     for system in systems:
         for question in questions:
             for repeat in range(1, repeats + 1):
-                session_id = f"{system.name}-{question.id}-r{repeat}"
+                session_id = f"{system.name}-{run_id}-{question.id}-r{repeat}"
                 outcome = _ask(system, session_id, question, clock)
                 results.append(
                     RunResult(score=score(system.name, question, repeat, outcome), outcome=outcome)

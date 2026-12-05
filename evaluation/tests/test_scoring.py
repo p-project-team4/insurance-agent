@@ -19,6 +19,16 @@ def test_numbers_match_across_formats() -> None:
     assert not rows_match([[1000]], [[3000]])
 
 
+def test_large_integers_are_not_rounded_together() -> None:
+    assert not rows_match([[10**28]], [[10**28 + 1]])
+    assert rows_match([[10**28 + 1]], [[Decimal(10**28 + 1)]])
+
+
+def test_signed_zero_equals_zero() -> None:
+    assert rows_match([[0]], [[-0.0]])
+    assert rows_match([[0]], [[Decimal("0.00")]])
+
+
 def test_none_and_zero_are_different() -> None:
     assert not rows_match([[0]], [[None]])
     assert rows_match([[None]], [[None]])

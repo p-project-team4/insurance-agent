@@ -39,12 +39,12 @@ class BrokenSystem:
 
 def test_each_question_runs_repeats_times_in_new_sessions() -> None:
     system = FakeSystem("B1", {"몇 건이야?": Outcome(status="ANSWER", rows=[[3]])})
-    results = run([system], [ANSWER_Q], repeats=3)
+    results = run([system], [ANSWER_Q], repeats=3, run_id="t1")
 
     assert [r.score.repeat for r in results] == [1, 2, 3]
     assert {r.score.verdict for r in results} == {"correct_answer"}
     sessions = [call[0] for call in system.calls]
-    assert sessions == ["B1-a-r1", "B1-a-r2", "B1-a-r3"]
+    assert sessions == ["B1-t1-a-r1", "B1-t1-a-r2", "B1-t1-a-r3"]
     assert all(SESSION.match(s) for s in sessions)
     assert {call[2] for call in system.calls} == {"9000601"}
 
@@ -57,11 +57,11 @@ def test_setup_questions_are_asked_first_in_the_same_session() -> None:
             "그럼 사고는?": Outcome(status="ANSWER", rows=[[1]]),
         },
     )
-    results = run([system], [FOLLOW_UP_Q], repeats=1)
+    results = run([system], [FOLLOW_UP_Q], repeats=1, run_id="t1")
 
     assert system.calls == [
-        ("B2-f-r1", "청구는 몇 건이야?", "9000601"),
-        ("B2-f-r1", "그럼 사고는?", "9000601"),
+        ("B2-t1-f-r1", "청구는 몇 건이야?", "9000601"),
+        ("B2-t1-f-r1", "그럼 사고는?", "9000601"),
     ]
     assert len(results) == 1 and results[0].score.verdict == "correct_answer"
 
@@ -87,10 +87,47 @@ def test_seconds_are_measured_when_the_system_does_not_report_them() -> None:
     assert run([reported], [ANSWER_Q], repeats=1)[0].score.seconds == 0.7
 
 
+def test_setup_error_stops_the_run_without_asking_the_follow_up() -> None:
+    # 앞 질문이 예외 대신 ERROR 결과를 돌려준 경우. 후속 질문이 정답을 내도 맞는 답으로 세지 않는다.
+    system = FakeSystem(
+        "B2",
+        {
+            "청구는 몇 건이야?": Outcome(status="ERROR", detail={"error": "Timeout"}),
+            "그럼 사고는?": Outcome(status="ANSWER", rows=[[1]]),
+        },
+    )
+    (result,) = run([system], [FOLLOW_UP_Q], repeats=1, run_id="t1")
+
+    assert [call[1] for call in system.calls] == ["청구는 몇 건이야?"]
+    assert result.score.verdict == "error"
+    assert result.outcome.detail == {"error": "Timeout", "failed_at": "setup"}
+
+
+def test_each_run_call_uses_new_session_ids() -> None:
+    system = FakeSystem("B1", {"몇 건이야?": Outcome(status="ANSWER", rows=[[3]])})
+    run([system], [ANSWER_Q], repeats=1)
+    run([system], [ANSWER_Q], repeats=1)
+
+    first, second = (call[0] for call in system.calls)
+    assert first != second  # 같은 시스템 객체로 다시 실행해도 이전 대화를 이어받지 않는다
+    assert SESSION.match(first) and SESSION.match(second)
+
+
+def test_longest_session_id_fits_the_backend_limit() -> None:
+    question = Question(id="q" * 32, question="질문", expected_status="BLOCK")
+    system = FakeSystem("B" * 12, {"질문": Outcome(status="BLOCK")})
+    run([system], [question], repeats=1, run_id="r" * 8)
+    assert len(system.calls[0][0]) <= 64 and SESSION.match(system.calls[0][0])
+
+
 def test_bad_arguments_are_rejected() -> None:
     system = FakeSystem("B1", {})
     with pytest.raises(ValueError, match="repeats"):
         run([system], [ANSWER_Q], repeats=0)
+    with pytest.raises(ValueError, match="repeats"):
+        run([system], [ANSWER_Q], repeats=1000)
+    with pytest.raises(ValueError, match="run_id"):
+        run([system], [ANSWER_Q], run_id="run-1")
     with pytest.raises(ValueError, match="시스템 이름"):
         run([FakeSystem("B 1", {})], [ANSWER_Q])
     with pytest.raises(ValueError, match="겹칩니다"):
