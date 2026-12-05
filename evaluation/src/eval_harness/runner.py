@@ -64,8 +64,12 @@ def run(
     repeats: int = 3,
     clock: Callable[[], float] = time.perf_counter,
     run_id: str | None = None,
+    on_result: Callable[[RunResult], None] | None = None,
 ) -> list[RunResult]:
-    """run_id를 주지 않으면 호출마다 새로 만든다. 같은 run_id를 다시 쓰면 대화가 이어질 수 있다."""
+    """run_id를 주지 않으면 호출마다 새로 만든다. 같은 run_id를 다시 쓰면 대화가 이어질 수 있다.
+
+    on_result를 주면 실행 한 번이 끝날 때마다 부른다 (진행 상황 표시용).
+    """
     if not 1 <= repeats <= MAX_REPEATS:
         raise ValueError(f"repeats는 1 이상 {MAX_REPEATS} 이하여야 합니다.")
     run_id = secrets.token_hex(3) if run_id is None else run_id
@@ -84,7 +88,10 @@ def run(
             for repeat in range(1, repeats + 1):
                 session_id = f"{system.name}-{run_id}-{question.id}-r{repeat}"
                 outcome = _ask(system, session_id, question, clock)
-                results.append(
-                    RunResult(score=score(system.name, question, repeat, outcome), outcome=outcome)
+                result = RunResult(
+                    score=score(system.name, question, repeat, outcome), outcome=outcome
                 )
+                results.append(result)
+                if on_result is not None:
+                    on_result(result)
     return results

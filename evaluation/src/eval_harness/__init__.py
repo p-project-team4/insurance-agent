@@ -7,10 +7,12 @@
 - report.py: 결과 표(마크다운)와 원자료(JSON)
 - prepare_db.py: agent의 사례 13개로 평가용 DB 준비 (python -m eval_harness.prepare_db)
 - gold.py: 질문 파일의 정답 SQL을 평가용 DB에서 돌려 정답 값과 비교 (python -m eval_harness.gold)
+- systems.py: 백엔드를 System 모양으로 감싼다. Judge를 끄면 B1, 켜면 B2
+- cli.py: 평가 실행 명령 (python -m eval_harness.cli)
 
 채점과 집계는 backend와 agent를 불러오지 않는다. 비교할 시스템은 System 모양의 객체로 받는다.
-prepare_db와 gold만 DB와 agent 패키지를 쓴다 (선택 의존성 db).
-실제 시스템(B0, B1, B2)을 감싸는 코드는 다음 PR에서 추가한다.
+prepare_db와 gold는 DB와 agent 패키지를, systems와 cli는 backend 패키지를 쓴다.
+B0(LLM이 SQL을 직접 작성)는 다음 PR에서 추가한다.
 """
 
 from eval_harness.metrics import Metrics, summarize

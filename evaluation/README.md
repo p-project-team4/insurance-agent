@@ -10,8 +10,8 @@ B0·B1·B2를 같은 질문으로 실행하고 채점해서 지표를 내는 평
 | B2 | B1 + LLM Judge (`QUERY_SERVICE_JUDGE=claude`) |
 
 채점과 집계는 backend와 agent를 불러오지 않는다. 비교할 시스템은 `System` 모양의 객체로 받는다.
-평가용 DB 준비와 정답 확인만 DB와 agent 패키지를 쓴다. 실제 시스템을 감싸는 코드는 다음 PR에서
-추가한다.
+평가용 DB 준비와 정답 확인은 DB와 agent 패키지를, B1·B2 실행은 backend 패키지를 쓴다.
+B0는 다음 PR에서 추가한다.
 
 ## 개발 환경 준비
 
@@ -42,6 +42,25 @@ python -m eval_harness.gold questions/eval-v1.yaml   # 정답 확인 15/15
 - DB에 사례 데이터가 아닌 데이터가 들어 있으면 `prepare_db`는 아무것도 바꾸지 않고 멈춘다.
   `--replace`를 붙이면 기존 데이터를 지우고 사례 데이터로 바꾼다.
 - `scenarios.py`와 agent의 코드는 불러다 쓰기만 한다.
+
+## 평가 실행 (B1, B2)
+
+백엔드 그래프를 프로세스 안에서 직접 부른다. 해석기는 Claude, 엔진은 실제 엔진과 평가용 DB다.
+B1은 Judge를 끄고(`QUERY_SERVICE_JUDGE=off`), B2는 켠다(`claude`). 나머지 설정은 같다.
+
+```bash
+pip install -e ../backend ../agent "../semantic_layer[claude]"
+read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # 키는 화면이나 파일에 남기지 않는다
+python -m eval_harness.cli --systems B1 --repeats 1 --only a06 a07 c01   # 먼저 조금만 돌려 본다
+python -m eval_harness.cli                                               # B1, B2를 질문마다 3번씩
+```
+
+- 실행 수는 시스템 수 × 질문 수 × 반복 횟수다. 전체(2 × 30 × 3)는 180번이다.
+- 화면에 실행별 판정과 표가 나오고, `results/`에 표(.md)와 원자료(.json)가 남는다.
+  `results/`는 git에 올리지 않는다. 정리한 표만 `docs/experiments/`에 올린다.
+- 표는 전체와 `정의 필요` 질문을 뺀 것 두 가지로 나온다. 맞지 않은 실행은 시스템과 질문별로
+  따로 적힌다.
+- 원자료에는 실행마다 지나간 노드, 재해석 횟수와 사유, Judge 판정이 들어 있다.
 
 ## 질문 파일
 
@@ -103,12 +122,12 @@ YAML 목록이다. 평가 질문은 `questions/eval-v1.yaml`(30개), 형식 예�
 
 같은 질문도 실행마다 결과가 달라질 수 있어서 질문마다 여러 번(기본 3번) 실행한다.
 
-## 사용 예
+## 코드에서 쓰기
 
 ```python
 from eval_harness import dump_json, load_questions, run, summarize, to_markdown
 
-questions = load_questions("questions/example.yaml")
+questions = load_questions("questions/eval-v1.yaml")
 results = run([b0, b1, b2], questions, repeats=3)   # b0, b1, b2는 System 모양의 객체
 print(to_markdown(summarize(r.score for r in results)))
 dump_json(results, "result.json")

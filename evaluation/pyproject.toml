@@ -20,6 +20,11 @@ db = [
     "psycopg[binary]>=3",
     "nl2sql_core>=0.1.0",
 ]
+# B1, B2 실행 (python -m eval_harness.cli). 저장소의 ../backend (pip install -e ../backend 먼저)
+# Claude 해석기를 쓰려면 ../semantic_layer[claude]도 필요하다.
+systems = [
+    "query_service>=0.1.0",
+]
 dev = [
     "pytest",
     "ruff",
