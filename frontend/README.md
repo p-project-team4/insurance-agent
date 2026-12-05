@@ -36,6 +36,7 @@ pytest tests
 | `next_questions.py` | 다음 질문 추천. 평가셋 원문 순서로 다음 턴 질문을 고름 (LLM 호출 없음) |
 | `report.py` | 회신 보고서 초안(마크다운) 생성 |
 | `ui_extras.py` | 다음 질문 버튼, "보고서에 추가" 버튼, 회신 보고서 패널 |
+| `semantic.py` | 조회 근거: `evidence.semantic`(해석 규칙·기간 해석 기준)과 Query IR을 한국어로 정리. 이름 기준은 `semantic_layer/.../insurance_catalog/*.yaml` |
 | `workbench.py` | 워크벤치 화면 조각: 요청 건 바, 처리 과정, 해석 결과, 조회 이력 |
 | `views.py` | 결과 탭(표 / 타임라인 / 연결 표) 판단과 표시 값 (쉼표, 월 표시) |
 | `reason_codes.py` | 사유 코드(`reason_code`) 한국어 설명. 기준은 `docs/status-criteria.md` |
@@ -47,7 +48,10 @@ pytest tests
 
 - **요청 건 바:** 요청 번호(직접 입력, 회신 보고서에 들어감), 요청 대상자, 조사 상태(대기 / 조사 중 / 회신 준비), 질문 수, 마지막 처리, 차단·보류 수, 보고서 항목 수. 사고·청구 건수 같은 조회 값은 넣지 않습니다.
 - **처리 과정 (근거 탭):** 요청 이해 → 데이터 조회 → 답변 검증 중 어디까지 통과했고 어디서 재질문·차단·보류됐는지 표시합니다. 처리 상태와 사유 코드로 판단합니다.
-- **해석 결과 (근거 탭):** `query_ir`을 대상(역할), 지표, 기간과 기준 날짜(사고월·지급월 등), 묶는 기준으로 풀어서 보여 줍니다.
+- **조회 근거 (근거 탭):** 시맨틱 레이어가 보낸 해석 근거를 먼저 보여 주고, 규칙 id는 "상세 규칙 ID 보기"로 펼칩니다.
+  - 해석된 조회 조건: 조사 대상, 조회 지표, 조회 기간, 집계 기준(기간 기준 날짜), 묶는 기준, 기간 해석(`evidence.semantic.time_basis`, 예: 데이터 기준월 기준)
+  - 적용된 해석 규칙: 업무 의미 규칙(`semantic_rules`), 기본 적용 조건(`default_rules`), 제약 조건 검증(`constraint_rules`)
+  - 규칙·지표 이름은 시맨틱 카탈로그 기준이며, 표에 없는 id는 id 그대로 보여 줍니다.
 - **조회 이력 탭:** 시각, 처리 상태, 질문, 사유, 요청 ID. "근거"를 누르면 근거 탭에 그 답변이 보입니다.
 
 - **처리 상태:** ANSWER는 답변과 결과 표, CLARIFY는 선택지 버튼, BLOCK은 차단 안내(결과 표 없음), ABSTAIN은 보류 안내를 보여 줍니다. BLOCK·ABSTAIN·CLARIFY에는 사유 코드를 한국어로 함께 표시합니다.
@@ -76,6 +80,7 @@ pytest tests
   "clarify_options": ["선택지1", "선택지2"],
   "table": { "columns": ["..."], "rows": [["..."]] },
   "evidence": {
+    "semantic": { "semantic_rules": [], "default_rules": [], "constraint_rules": [], "time_basis": "data_reference_month=2020-06" },
     "applied_rules": ["적용한 기준"],
     "scope": { "요청 대상자": "A", "기간": "2024.01~2024.12" },
     "row_count": 3,

@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from views import history_rows, ir_summary, pipeline_stages  # noqa: E402
+from views import history_rows, pipeline_stages  # noqa: E402
 
 
 def states(resp):
@@ -69,25 +69,6 @@ def test_mock_stopped_answers_have_reason_codes():
             if r["status"] != "ANSWER":
                 assert r["reason_code"], q
                 assert "확인 불가" not in states(r), q
-
-
-def test_ir_summary_shows_time_basis_and_grouping():
-    ir = {"subject": "A", "role": "insured", "metrics": ["payment_amount"],
-          "period": {"start": "2019-01", "end": "2019-12", "date_type": "payment_month"},
-          "group_by": ["payment_month"], "dimensions": []}
-    rows = dict(ir_summary(ir))
-    assert rows["대상"] == "A (피보험자)"
-    assert rows["기간"] == "2019-01 ~ 2019-12 · 지급월 기준"
-    assert rows["묶는 기준"] == "payment_month"
-    assert "함께 본 항목" not in rows
-
-
-def test_ir_summary_without_period():
-    assert dict(ir_summary({"subject": "A"}))["기간"].startswith("지정 없음")
-
-
-def test_ir_summary_ignores_other_shapes():
-    assert ir_summary(None) == [] and ir_summary({"intent": "x"}) == []
 
 
 def test_history_rows_pairs_question_and_answer():

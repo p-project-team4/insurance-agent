@@ -14,7 +14,7 @@ from client import API_URL, QUESTION_MAX_LEN, ask, new_session_id
 from mock_data import example_questions, is_valid_target
 from reason_codes import reason_label
 from views import link_rows, result_views, timeline_events, timeline_legend
-from workbench import render_history, render_ir_summary, render_pipeline, render_request_bar
+from workbench import render_history, render_pipeline, render_query_basis, render_request_bar
 from ui_extras import (clear_report, init_report_state, render_add_to_report,
                        render_next_questions, render_report_panel)
 
@@ -235,7 +235,7 @@ def render_evidence(resp: dict):
     ev = resp["evidence"]
     st.markdown(status_badge(resp["status"]))
     render_pipeline(resp)
-    render_ir_summary(ev["query_ir"])
+    render_query_basis(resp)
 
     if ev["applied_rules"]:
         st.markdown("**적용한 기준**")

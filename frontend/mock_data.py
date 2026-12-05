@@ -58,7 +58,8 @@ MOCK = {
             "row_count": 3,
             "validation": [_ok("조인 키 전체 사용"), _ok("행 불어남 없음")],
             "sql": "SELECT pay_ym, pay_reason, SUM(amount)\nFROM payment_detail\nWHERE claim_id = :claim\nGROUP BY pay_ym, pay_reason;",
-            "query_ir": {"subject": "A", "role": "insured", "metrics": ["payment_amount"], "dimensions": [], "period": None, "group_by": ["payment_month", "payment_reason"]},
+            "query_ir": {"subject": "A", "role": "insured", "metrics": ["paid_amount_sum"], "dimensions": [], "period": {"start": "2024-04", "end": "2024-06", "date_type": "payment_month"}, "group_by": ["payment_month", "payment_reason"]},
+            "semantic": {"semantic_rules": ["payment_attribution_scope", "distinguish_payment_and_investigation_month"], "default_rules": [], "constraint_rules": ["subject_matches_target", "period_required", "metric_dimension_compatibility", "metric_combination_compatibility", "supported_catalog_ids"], "time_basis": "previous_ir"},
         },
     },
     "그래서 총 얼마 받은 거야": {
@@ -74,7 +75,7 @@ MOCK = {
             "row_count": 3,
             "validation": [_ok("계약 조인으로 인한 금액 중복 없음"), _ok("합계 = 지급 내역 합과 일치")],
             "sql": "SELECT SUM(amount) AS gross,\n       SUM(CASE WHEN amount < 0 THEN amount ELSE 0 END) AS recovered\nFROM payment_detail\nWHERE claim_id = :claim;",
-            "query_ir": {"subject": "A", "role": "insured", "metrics": ["net_payment_amount"], "dimensions": [], "period": None, "group_by": []},
+            "query_ir": {"subject": "A", "role": "insured", "metrics": ["paid_amount_sum"], "dimensions": [], "period": None, "group_by": []},
         },
     },
     "사고 나고 돈 받기까지 얼마나 걸렸어": {
@@ -119,6 +120,8 @@ MOCK = {
             "applied_rules": ["'최근'은 데이터 마지막 월 기준 1년", "사고 건수와 청구 건수를 함께 표시"],
             "scope": {"요청 대상자": "A", "기간": PERIOD},
             "row_count": 5,
+            "query_ir": {"subject": "A", "role": None, "metrics": ["accident_count", "claim_count"], "dimensions": [], "period": {"start": "2024-01", "end": "2024-12", "date_type": "accident_month"}, "group_by": []},
+            "semantic": {"semantic_rules": ["distinguish_accident_claim", "role_population"], "default_rules": ["default_time_dimension", "relative_time_reference"], "constraint_rules": ["subject_matches_target", "period_required", "metric_dimension_compatibility", "metric_combination_compatibility", "supported_catalog_ids"], "time_basis": "data_reference_month=2024-12"},
             "validation": [_ok("기준 시점이 오늘 날짜가 아님"), _ok("청구 단위 중복 제거")],
         },
     },

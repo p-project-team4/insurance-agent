@@ -81,6 +81,7 @@ def normalize(resp: dict) -> dict:
         "reason_code": _text(resp.get("reason_code")),  # BLOCK·ABSTAIN 이유 코드 (백엔드 PR #10)
         "request_id": _text(resp.get("request_id")),  # 감사 로그에서 찾을 때 쓰는 요청 ID
         "evidence": {
+            "semantic": _semantic(ev.get("semantic")),  # 시맨틱 레이어 해석 근거 (없으면 None)
             "applied_rules": _texts(ev.get("applied_rules")),
             "scope": ev.get("scope") if isinstance(ev.get("scope"), dict) else {},
             "row_count": _int(ev.get("row_count")),
@@ -127,6 +128,18 @@ def _validation(value) -> list:
         elif v is not None:
             out.append({"check": str(v), "result": "확인 필요"})
     return out
+
+
+def _semantic(value) -> dict | None:
+    """evidence.semantic: 규칙 id 목록 3개와 기간 해석 기준. 형식이 어긋나면 None."""
+    if not isinstance(value, dict):
+        return None
+    return {
+        "semantic_rules": _texts(value.get("semantic_rules")),
+        "default_rules": _texts(value.get("default_rules")),
+        "constraint_rules": _texts(value.get("constraint_rules")),
+        "time_basis": _text(value.get("time_basis")),
+    }
 
 
 def _table(value) -> dict | None:

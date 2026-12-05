@@ -181,35 +181,7 @@ def pipeline_stages(resp: dict) -> list[dict]:
     return out
 
 
-# ---------------- 해석 결과 (Query IR을 사람이 읽는 말로) ----------------
-
-_ROLE = {"insured": "피보험자", "victim": "피해자"}
-_DATE_TYPE = {"accident_month": "사고월 기준", "payment_month": "지급월 기준", "contract_start_month": "보험 시작월 기준"}
-
-
-def ir_summary(ir) -> list[tuple[str, str]]:
-    """Query IR → [("대상", "A (피보험자)"), ("지표", ...), ("기간", ...), ("묶는 기준", ...)].
-    Query IR 형식(subject 등)이 아니면 빈 목록 (화면에서는 원본 JSON만 보여줌)."""
-    if not isinstance(ir, dict) or "subject" not in ir:
-        return []
-    out = []
-    subject = str(ir.get("subject"))
-    role = _ROLE.get(ir.get("role"))
-    out.append(("대상", f"{subject} ({role})" if role else subject))
-    if ir.get("metrics"):
-        out.append(("지표", ", ".join(map(str, ir["metrics"]))))
-    period = ir.get("period")
-    if isinstance(period, dict) and period.get("start"):
-        basis = _DATE_TYPE.get(period.get("date_type"), period.get("date_type") or "기준 미정")
-        out.append(("기간", f"{period['start']} ~ {period.get('end', '')} · {basis}"))
-    else:
-        out.append(("기간", "지정 없음 (기본 기간 규칙 적용)"))
-    if ir.get("group_by"):
-        out.append(("묶는 기준", ", ".join(map(str, ir["group_by"]))))
-    if ir.get("dimensions"):
-        out.append(("함께 본 항목", ", ".join(map(str, ir["dimensions"]))))
-    return out
-
+# ---------------- 조회 이력 ----------------
 
 def history_rows(messages: list[dict]) -> list[dict]:
     """조회 이력: 질문 하나당 {"idx": 응답 메시지 번호, "at", "question", "status", "reason_code", "request_id"}."""
