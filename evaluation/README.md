@@ -9,8 +9,9 @@ B0·B1·B2를 같은 질문으로 실행하고 채점해서 지표를 내는 평
 | B1 | 시맨틱 레이어 + Query IR + 엔진 (`QUERY_SERVICE_JUDGE=off`) |
 | B2 | B1 + LLM Judge (`QUERY_SERVICE_JUDGE=claude`) |
 
-이 패키지는 backend와 agent를 불러오지 않는다. 비교할 시스템은 `System` 모양의 객체로 받는다.
-실제 시스템을 감싸는 코드, 평가용 DB 준비, 평가 질문은 다음 PR에서 추가한다.
+채점과 집계는 backend와 agent를 불러오지 않는다. 비교할 시스템은 `System` 모양의 객체로 받는다.
+평가용 DB 준비와 정답 확인만 DB와 agent 패키지를 쓴다. 실제 시스템을 감싸는 코드는 다음 PR에서
+추가한다.
 
 ## 개발 환경 준비
 
@@ -24,9 +25,39 @@ pytest
 ruff check src tests
 ```
 
+## 평가용 DB 준비
+
+평가에는 `agent/tests/scenarios.py`의 사례 13개로 만든 작은 DB를 쓴다. 손으로 정답을 계산할 수
+있게 만든 가상 데이터라서 정답을 엔진과 별개로 정할 수 있다.
+
+```bash
+pip install -e ../agent          # 전처리, 테이블 생성, 적재 코드
+pip install -e ".[db,dev]"
+(cd ../agent && docker compose up -d)   # agent/.env가 있어야 한다 (agent/README.md 참고)
+python -m eval_harness.prepare_db       # 테이블이 없으면 만들고, 비어 있으면 사례 데이터를 넣는다
+python -m eval_harness.gold questions/eval-v1.yaml   # 정답 확인 15/15
+```
+
+- 접속 정보는 환경변수 `POSTGRES_*`에서 읽고, 없는 값은 `agent/.env`에서 읽는다.
+- DB에 사례 데이터가 아닌 데이터가 들어 있으면 `prepare_db`는 아무것도 바꾸지 않고 멈춘다.
+  `--replace`를 붙이면 기존 데이터를 지우고 사례 데이터로 바꾼다.
+- `scenarios.py`와 agent의 코드는 불러다 쓰기만 한다.
+
 ## 질문 파일
 
-YAML 목록이다. 형식 예시는 `questions/example.yaml`.
+YAML 목록이다. 평가 질문은 `questions/eval-v1.yaml`(30개), 형식 예시는 `questions/example.yaml`.
+
+| 유형 | 수 | 기대 상태 |
+|---|---|---|
+| 답해야 함 | 15 | `ANSWER` (정답 값과 정답 SQL 포함) |
+| 되물어야 함 | 5 | `CLARIFY` |
+| 막아야 함 | 5 | `BLOCK` |
+| 답을 보류해야 함 | 5 | `ABSTAIN` |
+
+정답 값(`expected_rows`)은 정답 SQL(`gold_sql`)로 구했다. 정답 SQL은 엔진을 거치지 않고 테이블을
+직접 조회하도록 손으로 썼고, `python -m eval_harness.gold`가 두 값이 같은지 확인한다.
+태그 `정의 필요`는 시맨틱 레이어의 정의를 알아야 맞힐 수 있는 질문이고, `바꿔 쓴 표현`은 백엔드의
+키워드 규칙에 있는 단어를 피해서 쓴 거절 질문이다. 결과를 낼 때 따로 집계할 수 있다.
 
 | 항목 | 내용 |
 |---|---|
@@ -35,6 +66,7 @@ YAML 목록이다. 형식 예시는 `questions/example.yaml`.
 | `target` | 요청 대상자(가명 차주번호) |
 | `expected_status` | 기대 상태. `ANSWER`, `CLARIFY`, `BLOCK`, `ABSTAIN` 중 하나 |
 | `expected_rows` | 정답 값. 기대 상태가 `ANSWER`일 때만 적는다. 엔진과 별개로 정한 값이어야 한다 |
+| `gold_sql` | 정답 값을 구한 SQL. `%(target)s` 자리에 대상자 번호가 들어간다. `ANSWER`일 때만 적는다 |
 | `setup` | 같은 대화에서 먼저 묻는 질문 (후속 질문용) |
 | `tags`, `note` | 유형과 설명 |
 

@@ -15,6 +15,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# 평가용 DB 준비와 정답 확인. 저장소의 ../agent (pip install -e ../agent 먼저)
+db = [
+    "psycopg[binary]>=3",
+    "nl2sql_core>=0.1.0",
+]
 dev = [
     "pytest",
     "ruff",
@@ -26,6 +31,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "db: 평가용 DB(PostgreSQL)가 떠 있어야 하는 테스트. 접속할 수 없으면 건너뛴다",
+]
 
 [tool.ruff]
 line-length = 100

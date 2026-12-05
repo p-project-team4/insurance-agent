@@ -29,6 +29,9 @@ class Question(_Model):
     target: str | None = None  # 요청 대상자(가명 차주번호)
     expected_status: Status
     expected_rows: list[list[Any]] | None = None  # 정답 값. 엔진과 별개로 정한다
+    # 정답 값을 구한 SQL. 엔진을 거치지 않고 테이블을 직접 조회한다. %(target)s 자리에
+    # 대상자 번호가 들어간다. eval_harness.gold가 이 SQL의 결과와 expected_rows를 비교한다.
+    gold_sql: str | None = None
     setup: list[str] = Field(default_factory=list)  # 같은 대화에서 먼저 묻는 질문 (후속 질문용)
     tags: list[str] = Field(default_factory=list)
     note: str = ""
@@ -39,6 +42,8 @@ class Question(_Model):
             raise ValueError("ERROR는 기대 상태로 쓸 수 없습니다.")
         if (self.expected_status is Status.ANSWER) != (self.expected_rows is not None):
             raise ValueError("expected_rows는 기대 상태가 ANSWER일 때만, 그리고 반드시 적습니다.")
+        if self.gold_sql is not None and self.expected_status is not Status.ANSWER:
+            raise ValueError("gold_sql은 기대 상태가 ANSWER일 때만 적습니다.")
         return self
 
 

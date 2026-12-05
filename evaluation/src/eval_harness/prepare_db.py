@@ -1,0 +1,171 @@
+"""평가용 DB 준비: agent/tests/scenarios.py의 사례 13개로 작은 DB를 만든다.
+
+실행 (evaluation/ 에서, agent의 DB가 켜져 있어야 한다):
+
+    python -m eval_harness.prepare_db
+
+하는 일
+1. 사례 행을 원본 형식의 CSV 8개로 쓴다 (scenarios.write_scenario_csvs).
+2. agent의 전처리로 CSV 10개를 만든다 (nl2sql_core.data.preprocess).
+3. 테이블이 없으면 만든다 (nl2sql_core.data.ddl).
+4. 테이블이 비어 있으면 적재한다 (nl2sql_core.data.load).
+
+접속 정보는 agent와 같은 방식으로 읽는다 (환경변수 POSTGRES_*, 없으면 agent/.env).
+적재는 관리자 계정으로 한다. 사례 데이터는 정답을 손으로 계산할 수 있게 만든 가상 데이터다.
+
+이미 다른 데이터가 들어 있으면 아무것도 바꾸지 않고 멈춘다. --replace를 주면 기존 데이터를
+지우고 사례 데이터로 바꾼다. scenarios.py와 agent의 코드는 불러다 쓰기만 하고 고치지 않는다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import sys
+import tempfile
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Literal
+
+REPO = Path(__file__).resolve().parents[3]  # evaluation/src/eval_harness → 저장소 루트
+AGENT = REPO / "agent"
+SCENARIOS = AGENT / "tests" / "scenarios.py"
+
+# 사례의 가상 대상자 번호 범위 (scenarios.JOIN_SN_BASE = 9,000,000)
+SCENARIO_JOIN_SN = (9_000_000, 9_002_000)
+
+State = Literal["empty", "scenario", "other"]
+Action = Literal["load", "skip", "replace", "refuse"]
+
+
+def data_state(
+    db_counts: Mapping[str, int],
+    scenario_counts: Mapping[str, int],
+    join_sn_range: tuple[int, int] | None,
+) -> State:
+    """DB에 지금 들어 있는 것이 비어 있는지, 사례 데이터인지, 다른 데이터인지 본다."""
+    if not any(db_counts.values()):
+        return "empty"
+    low, high = SCENARIO_JOIN_SN
+    in_range = join_sn_range is not None and low <= join_sn_range[0] and join_sn_range[1] < high
+    if in_range and dict(db_counts) == dict(scenario_counts):
+        return "scenario"
+    return "other"
+
+
+def decide(state: State, replace: bool) -> Action:
+    if state == "empty":
+        return "load"
+    if replace:
+        return "replace"
+    return "skip" if state == "scenario" else "refuse"
+
+
+def _load_scenarios():
+    if not SCENARIOS.is_file():
+        raise FileNotFoundError(
+            f"{SCENARIOS} 가 없습니다. 저장소 안에서 'pip install -e evaluation'으로 설치했는지 "
+            "확인하세요."
+        )
+    spec = importlib.util.spec_from_file_location("agent_scenarios", SCENARIOS)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclass가 모듈을 찾을 수 있게 등록한다
+    spec.loader.exec_module(module)
+    return module
+
+
+def _csv_rows(path: Path) -> int:
+    with path.open("rb") as f:
+        return sum(1 for _ in f) - 1  # 헤더 제외
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m eval_harness.prepare_db",
+        description="agent/tests/scenarios.py의 사례 13개로 평가용 DB를 만듭니다.",
+    )
+    parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="DB에 다른 데이터가 있어도 지우고 사례 데이터로 바꾼다 (기존 데이터는 사라진다)",
+    )
+    args = parser.parse_args(argv)
+
+    import psycopg
+    from nl2sql_core.config import Settings
+    from nl2sql_core.data.ddl import apply_ddl
+    from nl2sql_core.data.load import LoadError, load
+    from nl2sql_core.data.preprocess import preprocess
+    from nl2sql_core.data.schema import TABLES
+
+    try:
+        settings = Settings(_env_file=AGENT / ".env")
+        dsn = settings.admin_dsn()
+    except Exception as error:  # noqa: BLE001  설정 오류에는 값이 섞일 수 있어 종류만 알린다
+        print(
+            f"error: DB 설정을 읽지 못했습니다 ({type(error).__name__}). "
+            "agent/.env 또는 POSTGRES_* 환경변수를 확인하세요.",
+            file=sys.stderr,
+        )
+        return 2
+
+    scenarios = _load_scenarios()
+    with tempfile.TemporaryDirectory(prefix="evaldb-") as tmp:
+        raw, processed = Path(tmp) / "raw", Path(tmp) / "processed"
+        scenarios.write_scenario_csvs(raw)
+        preprocess(raw, processed)
+        scenario_counts = {t.name: _csv_rows(processed / t.csv_file) for t in TABLES}
+
+        try:
+            # 확인과 테이블 생성은 여기서 끝내고(커밋), 적재는 새 연결로 한다.
+            with psycopg.connect(dsn, connect_timeout=5) as conn:
+                names = [t.name for t in TABLES]
+                found = conn.execute(
+                    "SELECT table_name FROM information_schema.tables "
+                    "WHERE table_schema = current_schema() AND table_name = ANY(%s)",
+                    (names,),
+                ).fetchall()
+                if not found:
+                    apply_ddl(conn)
+                    print(f"테이블 {len(TABLES)}개를 만들었습니다.")
+                elif len(found) != len(TABLES):
+                    print("error: 테이블이 일부만 있습니다. DB 상태를 확인하세요.", file=sys.stderr)
+                    return 2
+                db_counts = {
+                    name: conn.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
+                    for name in names
+                }
+                low, high = conn.execute(
+                    "SELECT min(join_sn), max(join_sn) FROM sdb1_i_pt_accd"
+                ).fetchone()
+            join_range = None if low is None else (int(low), int(high))
+            action = decide(data_state(db_counts, scenario_counts, join_range), args.replace)
+
+            if action == "skip":
+                print("이미 사례 데이터가 들어 있습니다. 바꾸지 않았습니다.")
+                return 0
+            if action == "refuse":
+                print(
+                    "error: DB에 사례 데이터가 아닌 데이터가 들어 있어서 멈췄습니다. "
+                    "지우고 바꾸려면 --replace를 붙여 다시 실행하세요.",
+                    file=sys.stderr,
+                )
+                return 2
+            with psycopg.connect(dsn, connect_timeout=5) as conn:
+                counts = load(conn, processed, replace=action == "replace")
+        except LoadError as error:
+            print(f"error: 적재에 실패했습니다 ({error})", file=sys.stderr)
+            return 2
+        except psycopg.Error as error:
+            print(f"error: DB 작업에 실패했습니다 ({type(error).__name__})", file=sys.stderr)
+            return 2
+
+    print("사례 데이터를 넣었습니다. 테이블별 행 수")
+    for name, rows in counts.items():
+        print(f"  {name}: {rows}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -5,9 +5,12 @@
 - runner.py: 시스템마다 질문을 여러 번 실행
 - metrics.py: 시스템별 지표 계산 (주 지표는 틀린 답 비율)
 - report.py: 결과 표(마크다운)와 원자료(JSON)
+- prepare_db.py: agent의 사례 13개로 평가용 DB 준비 (python -m eval_harness.prepare_db)
+- gold.py: 질문 파일의 정답 SQL을 평가용 DB에서 돌려 정답 값과 비교 (python -m eval_harness.gold)
 
-이 패키지는 backend와 agent를 불러오지 않는다. 비교할 시스템은 System 모양의 객체로 받는다.
-실제 시스템(B0, B1, B2)을 감싸는 코드와 평가 질문은 다음 PR에서 추가한다.
+채점과 집계는 backend와 agent를 불러오지 않는다. 비교할 시스템은 System 모양의 객체로 받는다.
+prepare_db와 gold만 DB와 agent 패키지를 쓴다 (선택 의존성 db).
+실제 시스템(B0, B1, B2)을 감싸는 코드는 다음 PR에서 추가한다.
 """
 
 from eval_harness.metrics import Metrics, summarize
