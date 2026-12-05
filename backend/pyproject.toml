@@ -18,6 +18,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# 실제 엔진(QUERY_SERVICE_ENGINE=nl2sql). 저장소의 ../agent (pip install -e ../agent 먼저)
+engine = [
+    "nl2sql_core>=0.1.0",
+]
 dev = [
     "pytest",
     "httpx",

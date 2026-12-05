@@ -205,6 +205,21 @@ def test_validator_total_matches() -> None:
     assert _validate(result).ok
 
 
+def test_validator_skips_total_check_when_truncated() -> None:
+    # 잘린 결과는 일부 행만 있어 합계가 안 맞는 게 당연하다 → 실패가 아니라 건너뜀
+    result = EngineResult(
+        columns=["월", "금액"],
+        rows=[["201901", 100]],
+        total=150,
+        total_column="금액",
+        truncated=True,
+    )
+    outcome = _validate(result)
+    assert outcome.ok
+    assert {"check": "세부 합계 = 전체 합계", "result": "해당 없음"} in outcome.checks
+    assert {"check": "행 수 상한 (잘림 여부)", "result": "잘림: 앞부분만 표시"} in outcome.checks
+
+
 def test_validation_flag_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     import importlib
 

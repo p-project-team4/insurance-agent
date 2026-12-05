@@ -1,12 +1,18 @@
 """환경변수로 실제 모듈을 끼우는 조립 함수.
 
-QUERY_SERVICE_INTERPRETER
+QUERY_SERVICE_INTERPRETER  (질의 해석: 질문 → Query IR)
     mock   (기본) MockInterpreter: 고정 Query IR, LLM 호출 없음
     claude SemanticLayerInterpreter + semantic_layer.claude.claude_interpreter
            모델은 QUERY_SERVICE_CLAUDE_MODEL (없으면 ANTHROPIC_MODEL), 키는 ANTHROPIC_API_KEY.
            pip install -e "../semantic_layer[claude]" 가 필요하다.
 
-기본 엔진은 mock이다. 실제 Engine run() 연결은 Backend 통합 작업이다.
+QUERY_SERVICE_ENGINE  (조회 엔진: Query IR → SQL → DB)
+    mock   (기본) MockQueryEngine: DB 없이 형식만 맞는 가짜 결과
+    nl2sql Nl2SqlEngineAdapter → nl2sql_core.engine.run (실제 PostgreSQL, 읽기 전용 계정)
+           pip install -e ../agent 가 필요하다.
+           DB 접속 정보는 POSTGRES_* 환경변수 또는 실행 폴더의 .env 에서 읽는다.
+
+두 값은 따로 고른다. 예: 해석은 mock(고정 IR) + 엔진은 nl2sql 로 Backend → Engine → DB 연결만 확인.
 """
 
 from __future__ import annotations
@@ -17,15 +23,21 @@ from query_service.mocks import mock_components
 from query_service.ports import Components
 
 INTERPRETER_ENV = "QUERY_SERVICE_INTERPRETER"
+ENGINE_ENV = "QUERY_SERVICE_ENGINE"
 MODEL_ENVS = ("QUERY_SERVICE_CLAUDE_MODEL", "ANTHROPIC_MODEL")
+
+
+def _choice(env: str, allowed: tuple[str, ...]) -> str:
+    kind = (os.environ.get(env) or allowed[0]).strip().lower()
+    if kind not in allowed:
+        raise ValueError(f"{env}는 {' 또는 '.join(allowed)} 여야 합니다: {kind!r}")
+    return kind
 
 
 def default_components() -> Components:
     components = mock_components()
-    kind = (os.environ.get(INTERPRETER_ENV) or "mock").strip().lower()
-    if kind == "mock":
-        return components
-    if kind == "claude":
+
+    if _choice(INTERPRETER_ENV, ("mock", "claude")) == "claude":
         model = next((os.environ[e] for e in MODEL_ENVS if os.environ.get(e)), None)
         if not model:
             raise ValueError(f"{INTERPRETER_ENV}=claude 이면 {MODEL_ENVS[0]}를 지정해야 합니다.")
@@ -38,5 +50,10 @@ def default_components() -> Components:
                 model, mock_data_only=os.getenv("QUERY_SERVICE_MOCK_DATA_ONLY") == "true"
             )
         )
-        return components
-    raise ValueError(f"{INTERPRETER_ENV}는 mock 또는 claude 여야 합니다: {kind!r}")
+
+    if _choice(ENGINE_ENV, ("mock", "nl2sql")) == "nl2sql":
+        from query_service.adapters.nl2sql import Nl2SqlEngineAdapter
+
+        components.engine = Nl2SqlEngineAdapter()
+
+    return components

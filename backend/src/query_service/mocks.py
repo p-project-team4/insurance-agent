@@ -14,6 +14,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 
+from insurance_common import Period
+
 from query_service import config
 from query_service.contracts import EmptyReason, InternalStatus
 from query_service.ports import (
@@ -243,14 +245,22 @@ class RuleClarifyDetector:
 
 
 # ---------------------------------------------------------------- 해석 (Query IR)
-# mock이 만드는 IR의 지표 ID. 지표·차원 ID는 시맨틱 레이어 카탈로그
-# (semantic_layer/src/semantic_layer/catalog/metrics.yaml)를 기준으로 한다.
-MOCK_METRIC = "demo_count"
+# mock이 만드는 고정 IR. 실제 엔진(QUERY_SERVICE_ENGINE=nl2sql)에 그대로 넣어도 컴파일되도록
+# 엔진·보험 카탈로그와 같은 지표 ID(claim_count)와 데이터 전체 기간(사고일 기준)을 쓴다.
+MOCK_METRIC = "claim_count"
+MOCK_PERIOD = Period(
+    start=config.DATA_START.strftime("%Y-%m"),
+    end=config.DATA_END.strftime("%Y-%m"),
+    date_type="accident_month",
+)
 DEFAULT_TARGET = "A"
 
 
 class MockInterpreter:
     """시맨틱 레이어 자리. 질문과 상관없이 대상자만 채운 고정 Query IR을 돌려준다 (항상 RESOLVED).
+
+    대상자(subject)는 MockTargetScope와 같은 규칙으로 가명 차주번호로 바꿔 넣는다.
+    그래야 실제 엔진의 허용 범위 검사(subject ∈ allowed_join_sns)를 통과한다.
 
     실제 해석은 semantic_adapter.SemanticLayerInterpreter(semantic_layer.resolve)로 바꾼다.
     """
@@ -264,7 +274,7 @@ class MockInterpreter:
         feedback: list[str],
         attempted_ir: QueryIR | None = None,
     ) -> Interpretation:
-        ir = QueryIR(subject=target or DEFAULT_TARGET, metrics=[MOCK_METRIC])
+        ir = QueryIR(subject=str(mock_join_sn(target)), metrics=[MOCK_METRIC], period=MOCK_PERIOD)
         return Interpretation(
             status=InternalStatus.RESOLVED,
             query_ir=ir,
@@ -276,6 +286,12 @@ class MockInterpreter:
 MOCK_JOIN_SN = 1
 
 
+def mock_join_sn(target: str | None) -> int:
+    """화면의 대상자 ID → 가명 차주번호. 숫자면 그대로, 아니면 MOCK_JOIN_SN."""
+    t = target or DEFAULT_TARGET
+    return int(t) if t.isascii() and t.isdigit() else MOCK_JOIN_SN
+
+
 class MockTargetScope:
     """요청 대상자 → 허용 범위. 숫자 ID는 그대로, 그 밖의 가명 ID는 MOCK_JOIN_SN으로 둔다.
 
@@ -283,9 +299,7 @@ class MockTargetScope:
     """
 
     def resolve(self, target: str | None) -> Scope | None:
-        t = target or DEFAULT_TARGET
-        sn = int(t) if t.isascii() and t.isdigit() else MOCK_JOIN_SN
-        return Scope(allowed_join_sns=frozenset({sn}))
+        return Scope(allowed_join_sns=frozenset({mock_join_sn(target)}))
 
 
 # ---------------------------------------------------------------- 조회 (엔진)
@@ -335,6 +349,7 @@ class RuleResultValidator:
     - 표 형식: 모든 행의 값 개수가 컬럼 수와 같다
     - 결과 0건: 원인(empty_reason: NO_MATCH / NO_DATA_IN_RANGE)이 표시돼 있다
     - 컬럼: 허용 컬럼만 있다 (allowed_columns가 있으면), 식별정보 컬럼이 없다
+    - 잘림: 행 수 상한에서 잘렸는지 표시만 한다 (실패 아님). 잘렸으면 합계 검사는 건너뛴다
     - 합계: 세부 값의 합이 전체 합계와 같다 (엔진이 total, total_column을 줄 때)
 
     처음 실패한 검사의 코드를 failure_code로 돌려준다.
@@ -378,6 +393,13 @@ class RuleResultValidator:
             "RESULT_FORBIDDEN_COLUMN",
             f"허용되지 않은 컬럼이 결과에 있습니다: {', '.join(bad)}",
         )
+        # 잘림은 실패가 아니다 (ANSWER로 내보내되 응답에 truncated를 표시한다).
+        checks.append(
+            {
+                "check": "행 수 상한 (잘림 여부)",
+                "result": "잘림: 앞부분만 표시" if result.truncated else PASS,
+            }
+        )
         record(
             "세부 합계 = 전체 합계",
             self._totals_match(result),
@@ -394,6 +416,8 @@ class RuleResultValidator:
     @staticmethod
     def _totals_match(result: EngineResult) -> bool | None:
         if result.total is None or result.total_column is None:
+            return None
+        if result.truncated:  # 일부 행만 있으니 합계를 맞춰 볼 수 없다
             return None
         if result.total_column not in result.columns:
             return False

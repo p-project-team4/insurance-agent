@@ -38,6 +38,9 @@ NodeFn = Callable[[GraphState], dict[str, Any]]
 # 실패 단계 → 재해석 한도를 넘었을 때의 최종 사유 코드 (docs/status-criteria.md)
 STAGE_SEMANTIC = "semantic"
 STAGE_PRECHECK = "precheck"
+
+# 엔진이 행 수 상한에서 결과를 잘랐을 때 근거(applied_rules)에 붙이는 문장
+TRUNCATED_RULE = "결과가 행 수 상한을 넘어 앞부분만 표시 (전체 건수 아님)"
 STAGE_VALIDATION = "validation"
 EXHAUSTED_REASON = {
     STAGE_SEMANTIC: ReasonCode.ABSTAIN_SEMANTIC,
@@ -124,7 +127,9 @@ def _result_update(r: EngineResult) -> dict[str, Any]:
         "rows": r.rows,
         "sql": r.sql,
         "query_ir": r.query_ir,
+        # 잘렸으면 row_count는 "받아 온 행 수"이지 전체 건수가 아니다 (엔진은 상한+1행만 읽는다)
         "row_count": r.effective_row_count,
+        "truncated": r.truncated,
         "empty_reason": r.empty_reason.value if r.empty_reason else None,
         "applied_rules": r.applied_rules,
         "scope": r.scope,
@@ -180,6 +185,8 @@ def make_nodes(
         update = _result_update(r)
         update["query_ir"] = state["query_ir"]
         update["applied_rules"] = [*state.get("interpret_rules", []), *r.applied_rules]
+        if r.truncated:
+            update["applied_rules"].append(TRUNCATED_RULE)
         update["failure"] = None
         if r.status is EngineStatus.RETRY:
             update["failure"] = {
@@ -211,6 +218,8 @@ def make_nodes(
             sql=state.get("sql"),
             query_ir=state.get("query_ir"),
             empty_reason=state.get("empty_reason"),
+            row_count=state.get("row_count"),
+            truncated=state.get("truncated", False),
             total=state.get("total"),
             total_column=state.get("total_column"),
         )

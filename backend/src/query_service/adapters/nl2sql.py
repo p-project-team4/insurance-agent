@@ -1,69 +1,64 @@
-"""nl2sql_core 엔진 어댑터 (골격): QueryEngine.run(ir, scope) → compile_ir → 실행기 → EngineResult.
+"""nl2sql_core 엔진 어댑터: QueryEngine.run(ir, scope) → nl2sql_core.engine.run(ir, scope).
 
-- Query IR: 공용 insurance_common.QueryIR을 그대로 컴파일러에 전달한다.
-- Scope: insurance_common.Scope → nl2sql_core.contracts.Scope (같은 필드 allowed_join_sns).
-- CompileError(status, reason_code, message) → EngineResult(status=RETRY/BLOCK/CLARIFY ...).
-  RETRY는 그래프 retry 노드가 interpret로 돌려 재해석한다.
-- 실행 성공은 EngineStatus.EXECUTED. ANSWER는 validate_result 통과 후 backend가 붙인다.
+엔진 입구(agent/src/nl2sql_core/engine/entry.py)가 컴파일 → 실행 전 검사 → 데이터 기간 확인 →
+읽기 전용 실행 → 상태 판정까지 다 한다. 그래서 이 어댑터는 엔진을 부르기만 하고,
+반환값(insurance_common.EngineResult)을 고치지 않고 그대로 넘긴다.
 
-nl2sql_core는 backend의 필수 의존성이 아니다 (pip install -e ../agent 를 해야 쓸 수 있다).
-그래서 import를 run() 안에서 한다.
+- 입력: 공용 insurance_common.QueryIR, insurance_common.Scope (엔진도 같은 타입을 쓴다).
+- 출력: 공용 insurance_common.EngineResult.
+  EXECUTED(성공) / RETRY(재해석) / BLOCK / CLARIFY / ABSTAIN.
+  ANSWER는 결과 검증을 통과한 뒤 backend가 붙인다.
+- 오류: DB 접속 실패·시간 초과는 nl2sql_core.engine.EngineError 예외로 올라온다.
+  상태로 바꾸지 않고 그대로 던진다 → API가 HTTP 500 + Status.ERROR 로 응답한다.
 
-TODO(통합): nl2sql_core.engine.run과 backend wiring을 연결한다.
-  읽기 전용 역할 접속, statement_timeout, 행 수 상한(넘으면 truncated=True),
-  실행 시간(elapsed_ms) 기록. 실행 오류는 예외로 올린다 (상태로 바꾸지 않는다).
+DB 접속 정보는 엔진 설정(nl2sql_core.config.Settings)이 읽는다.
+환경변수 POSTGRES_HOST/PORT/DB/READONLY_USER/READONLY_PASSWORD 또는 실행 폴더의 .env.
+조회는 항상 읽기 전용 계정(readonly_dsn)으로 한다.
+
+nl2sql_core는 backend의 필수 의존성이 아니다.
+설치: pip install -e ../agent (또는 pip install -e ".[engine]").
+그래서 import를 함수 안에서 한다. 엔진을 mock으로 쓸 때는 설치하지 않아도 된다.
 """
 
 from __future__ import annotations
 
-import time
-from collections.abc import Callable, Sequence
-from typing import Any
+from typing import TYPE_CHECKING
 
-from query_service.contracts import EmptyReason
-from query_service.ports import EngineResult, EngineStatus, QueryIR, Scope
+from query_service import config
+from query_service.ports import EngineResult, QueryIR, Scope
 
-# (sql, params) → 행 목록. 컬럼 순서는 CompiledQuery.columns 와 같아야 한다.
-Executor = Callable[[str, Sequence[Any]], list[list[Any]]]
+if TYPE_CHECKING:  # 타입 표시용. 실행할 때는 import하지 않는다.
+    from nl2sql_core.engine import Executor
+
+
+def readonly_executor() -> Executor:
+    """읽기 전용 계정으로 붙는 PostgresExecutor. 접속 대기 시간(connect_timeout)을 꼭 건다.
+
+    엔진 기본 실행기는 connect_timeout이 없어서, DB가 꺼져 있으면 (특히 Windows에서) 접속을
+    끝없이 기다려 요청이 멈춘다. 그래서 backend가 같은 읽기 전용 DSN에 대기 시간만 붙여 넘긴다.
+    시간이 지나면 엔진이 EngineError(ENGINE_DB_UNAVAILABLE)로 바꿔 올린다.
+    """
+    import psycopg
+    from nl2sql_core.config import get_settings
+    from nl2sql_core.engine import PostgresExecutor
+
+    dsn = get_settings().readonly_dsn()  # 비밀번호가 들어 있으니 로그에 남기지 않는다
+    timeout = config.DB_CONNECT_TIMEOUT_SECONDS
+    return PostgresExecutor(lambda: psycopg.connect(dsn, connect_timeout=timeout))
 
 
 class Nl2SqlEngineAdapter:
-    """QueryEngine 구현 (골격). executor가 없으면 컴파일까지만 하고 실행 단계에서 예외를 낸다."""
+    """QueryEngine 구현. executor를 넘기지 않으면 readonly_executor()를 쓴다.
+
+    실행기는 만들 때 접속 설정만 읽고 DB에 붙지는 않는다. 그래서 비밀번호 같은 설정이
+    빠져 있으면 첫 질문이 아니라 서버를 띄울 때(default_components) 바로 오류가 난다.
+    테스트에서는 가짜 실행기(session()/execute()/data_range()를 가진 객체)를 넘겨 DB 없이 돌린다.
+    """
 
     def __init__(self, executor: Executor | None = None) -> None:
-        self.executor = executor
+        self.executor = executor if executor is not None else readonly_executor()
 
     def run(self, ir: QueryIR, scope: Scope) -> EngineResult:
-        from nl2sql_core.contracts import Scope as EngineScope
-        from nl2sql_core.engine import CompileError, compile_ir
+        from nl2sql_core.engine import run as engine_run
 
-        ir_dump = ir.model_dump(mode="json")
-        engine_scope = EngineScope(allowed_join_sns=scope.allowed_join_sns)
-        try:
-            compiled = compile_ir(ir, engine_scope)
-        except CompileError as e:
-            # nl2sql_core.Status(RETRY/BLOCK/CLARIFY) → 공용 EngineStatus (같은 문자열 값)
-            return EngineResult(
-                status=EngineStatus(e.status.value),
-                reason_code=e.reason_code,
-                message=e.message,
-                query_ir=ir_dump,
-            )
-
-        if self.executor is None:
-            raise NotImplementedError("nl2sql_core 실행기가 아직 연결되지 않았습니다 (TODO).")
-        started = time.perf_counter()
-        rows = [list(row) for row in self.executor(compiled.sql, compiled.params)]
-        elapsed = round((time.perf_counter() - started) * 1000, 3)
-        return EngineResult(
-            status=EngineStatus.EXECUTED,
-            columns=list(compiled.columns),
-            rows=rows,
-            empty_reason=None if rows else EmptyReason.NO_MATCH,
-            sql=compiled.sql,
-            params=list(compiled.params),
-            query_ir=ir_dump,
-            applied_rules=list(compiled.applied_rules),
-            scope={"허용 대상 수": str(len(scope.allowed_join_sns))},
-            elapsed_ms=elapsed,
-        )
+        return engine_run(ir, scope, executor=self.executor)
