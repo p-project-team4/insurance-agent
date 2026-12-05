@@ -1,6 +1,6 @@
 """판정(JudgeVerdict)을 그래프가 쓸 결과(JudgeDecision)로 바꾼다.
 
-| 판정            | action  | 그래프 처리 (다음 PR에서 연결)                                    |
+| 판정            | action  | 그래프 처리 (graph/nodes.py의 judge 노드)                         |
 |-----------------|---------|-------------------------------------------------------------------|
 | PASS            | PASS    | engine으로 진행                                                   |
 | RETRY           | RETRY   | failure(stage=judge, code=JUDGE_<오류 종류>)를 남기고 retry →      |

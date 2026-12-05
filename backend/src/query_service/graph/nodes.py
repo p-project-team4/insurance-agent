@@ -4,7 +4,9 @@
          └→ scope ─ABSTAIN→ respond
               └→ clarify ─CLARIFY→ respond
                    └→ interpret ─CLARIFY/BLOCK/ABSTAIN→ respond
-                        └─RESOLVED→ engine ─CLARIFY/BLOCK/ABSTAIN→ respond
+                        └─RESOLVED→ [judge] ─CLARIFY/ABSTAIN→ respond
+                                      │  └─RETRY(뜻이 다름)→ retry
+                                      └─PASS→ engine ─CLARIFY/BLOCK/ABSTAIN→ respond
                                       │  └─RETRY(실행 전 검사 실패)→ retry
                                       └─EXECUTED→ validate_result ─통과→ respond (ANSWER)
                                                        └─실패→ retry
@@ -12,7 +14,9 @@
            └─한도 초과→ respond (ABSTAIN)
 
 해석은 interpret 노드(QueryInterpreter), 실행 전 검사는 엔진 책임,
-결과 검증은 validate_result 노드가 한다. 상태 변환표는 insurance_common/contracts.py 참고.
+결과 검증은 validate_result 노드가 한다.
+judge 노드는 Components.judge가 있을 때만 넣는다 (B2).
+상태 변환표는 insurance_common/contracts.py 참고.
 노드는 ports.py의 Protocol만 부르므로, 모듈을 바꿔도 이 파일은 고치지 않는다.
 """
 
@@ -38,6 +42,7 @@ NodeFn = Callable[[GraphState], dict[str, Any]]
 # 실패 단계 → 재해석 한도를 넘었을 때의 최종 사유 코드 (docs/status-criteria.md)
 STAGE_SEMANTIC = "semantic"
 STAGE_PRECHECK = "precheck"
+STAGE_JUDGE = "judge"
 
 # 엔진이 행 수 상한에서 결과를 잘랐을 때 근거(applied_rules)에 붙이는 문장
 TRUNCATED_RULE = "결과가 행 수 상한을 넘어 앞부분만 표시 (전체 건수 아님)"
@@ -45,11 +50,14 @@ STAGE_VALIDATION = "validation"
 EXHAUSTED_REASON = {
     STAGE_SEMANTIC: ReasonCode.ABSTAIN_SEMANTIC,
     STAGE_PRECHECK: ReasonCode.ABSTAIN_PRECHECK_FAILED,
+    STAGE_JUDGE: ReasonCode.ABSTAIN_JUDGE_FAILED,
     STAGE_VALIDATION: ReasonCode.ABSTAIN_RESULT_INVALID,
 }
 EXHAUSTED_MESSAGE = {
     STAGE_SEMANTIC: "{n}번 해석했지만 조회 조건을 확정할 수 없습니다.",
     STAGE_PRECHECK: "조회문을 {n}번 만들었지만 실행 전 검사를 통과하지 못해 "
+    "답을 확정할 수 없습니다.",
+    STAGE_JUDGE: "{n}번 해석했지만 질문의 뜻과 맞는 해석인지 확인하지 못해 "
     "답을 확정할 수 없습니다.",
     STAGE_VALIDATION: "{n}번 조회했지만 결과 검증을 통과하지 못해 답을 확정할 수 없습니다.",
 }
@@ -168,6 +176,48 @@ def make_nodes(
         )
         return _interpretation_update(i)
 
+    def judge(state: GraphState) -> dict[str, Any]:
+        """IR이 질문의 뜻과 같은지 SQL을 만들기 전에 판정한다 (#26). 실행 결과는 넘기지 않는다."""
+        assert c.judge is not None
+        prev = state.get("previous_ir")
+        d = c.judge.check(
+            state["question"],
+            QueryIR.model_validate(state["query_ir"]),
+            QueryIR.model_validate(prev) if prev else None,
+        )
+        # 감사 로그용 기록. Judge가 쓴 이유 문장은 질문을 그대로 옮길 수 있어서 남기지 않는다
+        # (감사 로그는 question 필드만 마스킹한다, #52 리뷰). 판정 종류와 오류 종류만 남긴다.
+        record = {
+            "query_ir": state["query_ir"],  # 판정한 IR (응답에서 비워도 로그에는 남는다)
+            "action": d.action,
+            "error_types": list(d.error_types),
+        }
+        update: dict[str, Any] = {"judge": [*state.get("judge", []), record]}
+        if d.action == "PASS":
+            return update
+        if d.action == "RETRY":
+            update["failure"] = {
+                "stage": STAGE_JUDGE,
+                "code": d.failure_code or "JUDGE_RETRY",
+                "message": d.message,
+            }
+            return update
+        # CLARIFY / ABSTAIN: 엔진을 부르지 않고 바로 응답한다. interpret가 멈출 때처럼
+        # 확정되지 않은 IR은 응답에서 비운다 (판정한 IR은 위 judge 기록으로 로그에 남는다).
+        status = Status.CLARIFY if d.action == "CLARIFY" else Status.ABSTAIN
+        update.update(
+            status=status.value,
+            reason_code=d.reason_code,
+            message=d.message,
+            clarify_options=list(d.clarify_options),
+            query_ir=None,
+            answer="",
+            columns=[],
+            rows=[],
+            sql=None,
+        )
+        return update
+
     def engine(state: GraphState) -> dict[str, Any]:
         """Query IR → SQL·실행 전 검사·실행 (엔진 책임). 상태는 EXECUTED가 아닐 때만 정한다."""
         ir = QueryIR.model_validate(state["query_ir"])
@@ -255,7 +305,10 @@ def make_nodes(
             }
         semantic_failure = failure["stage"] == STAGE_SEMANTIC
         attempted = state.get("attempted_ir" if semantic_failure else "query_ir")
-        detail = failure["message"] if semantic_failure else failure["code"]
+        # 시맨틱 실패와 Judge 재해석 판정은 이유 문장이 재해석에 쓸모 있어서 문장을 넘긴다.
+        # 실행 전 검사·결과 검증 실패는 코드만 넘긴다.
+        with_message = failure["stage"] in (STAGE_SEMANTIC, STAGE_JUDGE)
+        detail = failure["message"] if with_message else failure["code"]
         return {
             **new_attempt_state(),
             "attempted_ir": attempted,
@@ -281,19 +334,19 @@ def make_nodes(
             update["previous_ir"] = state["query_ir"]
         return update
 
-    return {
-        name: _timed(name, fn)
-        for name, fn in {
-            "guard": guard,
-            "scope": scope,
-            "clarify": clarify,
-            "interpret": interpret,
-            "engine": engine,
-            "validate_result": validate_result,
-            "retry": retry,
-            "respond": respond,
-        }.items()
+    nodes: dict[str, NodeFn] = {
+        "guard": guard,
+        "scope": scope,
+        "clarify": clarify,
+        "interpret": interpret,
+        "engine": engine,
+        "validate_result": validate_result,
+        "retry": retry,
+        "respond": respond,
     }
+    if c.judge is not None:
+        nodes["judge"] = judge
+    return {name: _timed(name, fn) for name, fn in nodes.items()}
 
 
 def route_after(next_node: str) -> Callable[[GraphState], str]:
