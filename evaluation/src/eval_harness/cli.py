@@ -1,0 +1,159 @@
+"""평가 실행: 질문 파일을 B1, B2에 여러 번 묻고 채점해서 표로 낸다.
+
+실행 (evaluation/ 에서):
+
+    python -m eval_harness.cli                      # B1, B2를 질문마다 3번씩
+    python -m eval_harness.cli --systems B1 --repeats 1 --only a01 a06 c01   # 조금만 돌려 보기
+
+필요한 것
+- ANTHROPIC_API_KEY 환경변수 (해석기와 Judge가 Claude를 부른다)
+- 평가용 DB (python -m eval_harness.prepare_db). 접속 정보는 환경변수 POSTGRES_*에서 읽고,
+  없는 값은 agent/.env에서 읽는다.
+- backend, agent 패키지 (pip install -e ../backend -e ../agent)
+
+결과는 화면에 표로 나오고, results/ 아래에 표(.md)와 원자료(.json)로 남는다.
+B1은 Judge를 끈 백엔드, B2는 Judge를 켠 백엔드다. B0는 다음 PR에서 추가한다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import secrets
+import sys
+from collections import Counter, defaultdict
+from collections.abc import Sequence
+from datetime import datetime
+from pathlib import Path
+
+from eval_harness.gold import AGENT_ENV, _dotenv
+from eval_harness.metrics import summarize
+from eval_harness.models import Question, load_questions
+from eval_harness.report import dump_json, to_markdown
+from eval_harness.runner import RunResult, run
+
+DEFAULT_QUESTIONS = Path(__file__).resolve().parents[2] / "questions" / "eval-v1.yaml"
+DEFAULT_MODEL = "claude-haiku-4-5"
+NEEDS_DEFINITION = "정의 필요"  # 시맨틱 레이어의 정의를 알아야 맞히는 질문 (B0에 불리)
+SYSTEMS = {"B1": False, "B2": True}  # 이름 → Judge를 켜는지
+
+
+def select_questions(questions: Sequence[Question], only: Sequence[str] | None) -> list[Question]:
+    """--only로 고른 질문만 남긴다. 없는 id가 있으면 오류다."""
+    if not only:
+        return list(questions)
+    known = {q.id for q in questions}
+    unknown = [i for i in only if i not in known]
+    if unknown:
+        raise ValueError(f"질문 파일에 없는 id입니다: {', '.join(unknown)}")
+    return [q for q in questions if q.id in set(only)]
+
+
+def without_tag(
+    results: Sequence[RunResult], questions: Sequence[Question], tag: str
+) -> list[RunResult]:
+    """그 태그가 붙은 질문의 실행을 뺀다."""
+    tagged = {q.id for q in questions if tag in q.tags}
+    return [r for r in results if r.score.question_id not in tagged]
+
+
+def problem_lines(results: Sequence[RunResult]) -> list[str]:
+    """맞는 답이나 맞는 거절이 아닌 실행을 시스템과 질문별로 모아 한 줄씩 만든다."""
+    groups: dict[tuple[str, str], list[RunResult]] = defaultdict(list)
+    for r in results:
+        groups[(r.score.system, r.score.question_id)].append(r)
+    lines = []
+    for (system, question_id), group in groups.items():
+        bad = [r for r in group if r.score.verdict not in ("correct_answer", "correct_refusal")]
+        if not bad:
+            continue
+        counts = Counter(f"{r.score.verdict}({r.score.actual_status.value})" for r in bad)
+        summary = ", ".join(f"{kind} {n}번" for kind, n in counts.items())
+        expected = group[0].score.expected_status.value
+        lines.append(f"- {system} {question_id} (기대 {expected}): {len(group)}번 중 {summary}")
+    return lines
+
+
+def build_report(results: Sequence[RunResult], questions: Sequence[Question]) -> str:
+    parts = ["## 전체", "", to_markdown(summarize(r.score for r in results))]
+    rest = without_tag(results, questions, NEEDS_DEFINITION)
+    if rest and len(rest) != len(results):
+        parts += [
+            f"## '{NEEDS_DEFINITION}' 질문 제외",
+            "",
+            to_markdown(summarize(r.score for r in rest)),
+        ]
+    problems = problem_lines(results)
+    parts += ["## 맞지 않은 실행", "", "\n".join(problems) if problems else "없음", ""]
+    return "\n".join(parts)
+
+
+def result_stem(now: datetime, systems: Sequence[str], run_id: str) -> str:
+    """결과 파일 이름(확장자 제외). run_id가 들어가서 같은 초에 끝난 실행끼리 덮어쓰지 않는다."""
+    return f"{now:%Y%m%d-%H%M%S}-{'-'.join(systems)}-{run_id}"
+
+
+def _progress(result: RunResult) -> None:
+    s = result.score
+    print(
+        f"  {s.system} {s.question_id} {s.repeat}번째: {s.verdict} ({s.seconds:.1f}초)", flush=True
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m eval_harness.cli",
+        description="평가 질문을 B1(Judge 끔), B2(Judge 켬)에 묻고 채점합니다.",
+    )
+    parser.add_argument("--questions", type=Path, default=DEFAULT_QUESTIONS, help="질문 파일")
+    parser.add_argument("--systems", nargs="+", choices=sorted(SYSTEMS), default=sorted(SYSTEMS))
+    parser.add_argument("--repeats", type=int, default=3, help="질문마다 실행할 횟수 (기본 3)")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="해석기와 Judge의 Claude 모델")
+    parser.add_argument("--only", nargs="+", metavar="ID", help="이 id의 질문만 실행")
+    parser.add_argument("--out", type=Path, default=Path("results"), help="결과를 남길 폴더")
+    args = parser.parse_args(argv)
+
+    try:
+        questions = select_questions(load_questions(args.questions), args.only)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        print("error: ANTHROPIC_API_KEY 환경변수가 필요합니다.", file=sys.stderr)
+        return 2
+    for key, value in _dotenv(AGENT_ENV).items():  # DB 접속 정보. 이미 있는 환경변수가 우선이다
+        if key.startswith("POSTGRES_"):
+            os.environ.setdefault(key, value)
+
+    from eval_harness.systems import backend_system
+
+    try:
+        systems = [
+            backend_system(name, judge=SYSTEMS[name], model=args.model) for name in args.systems
+        ]
+    except Exception as error:  # noqa: BLE001  설정 오류에는 접속 정보가 섞일 수 있어 종류만 알린다
+        print(
+            f"error: 시스템을 준비하지 못했습니다 ({type(error).__name__}). "
+            "backend·agent 설치와 DB 접속 정보를 확인하세요.",
+            file=sys.stderr,
+        )
+        return 2
+
+    total = len(systems) * len(questions) * args.repeats
+    print(f"실행 {total}번 (시스템 {len(systems)}개 × 질문 {len(questions)}개 × {args.repeats}번)")
+    run_id = secrets.token_hex(3)  # 실행마다 다른 값. session_id와 결과 파일 이름에 같이 쓴다
+    results = run(systems, questions, repeats=args.repeats, run_id=run_id, on_result=_progress)
+
+    report = build_report(results, questions)
+    print()
+    print(report)
+    args.out.mkdir(parents=True, exist_ok=True)
+    stem = result_stem(datetime.now(), args.systems, run_id)
+    (args.out / f"{stem}.md").write_text(report, encoding="utf-8")
+    dump_json(results, args.out / f"{stem}.json")
+    print(f"결과를 남겼습니다: {args.out / stem}.md, {args.out / stem}.json")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

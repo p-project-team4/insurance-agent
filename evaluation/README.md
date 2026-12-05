@@ -1,0 +1,135 @@
+# eval_harness
+
+B0·B1·B2를 같은 질문으로 실행하고 채점해서 지표를 내는 평가 하네스다 (이슈 #28).
+아래 명령은 모두 `evaluation/` 디렉터리에서 실행한다.
+
+| 시스템 | 내용 |
+|---|---|
+| B0 | LLM이 SQL을 직접 작성 (이슈 #27) |
+| B1 | 시맨틱 레이어 + Query IR + 엔진 (`QUERY_SERVICE_JUDGE=off`) |
+| B2 | B1 + LLM Judge (`QUERY_SERVICE_JUDGE=claude`) |
+
+채점과 집계는 backend와 agent를 불러오지 않는다. 비교할 시스템은 `System` 모양의 객체로 받는다.
+평가용 DB 준비와 정답 확인은 DB와 agent 패키지를, B1·B2 실행은 backend 패키지를 쓴다.
+B0는 다음 PR에서 추가한다.
+
+## 개발 환경 준비
+
+```bash
+cd evaluation
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e ../common   # 공용 계약 패키지(insurance_common)를 먼저 설치
+pip install -e ".[dev]"
+pytest
+ruff check src tests
+```
+
+## 평가용 DB 준비
+
+평가에는 `agent/tests/scenarios.py`의 사례 13개로 만든 작은 DB를 쓴다. 손으로 정답을 계산할 수
+있게 만든 가상 데이터라서 정답을 엔진과 별개로 정할 수 있다.
+
+```bash
+pip install -e ../agent          # 전처리, 테이블 생성, 적재 코드
+pip install -e ".[db,dev]"
+(cd ../agent && docker compose up -d)   # agent/.env가 있어야 한다 (agent/README.md 참고)
+python -m eval_harness.prepare_db       # 테이블이 없으면 만들고, 비어 있으면 사례 데이터를 넣는다
+python -m eval_harness.gold questions/eval-v1.yaml   # 정답 확인 15/15
+```
+
+- 접속 정보는 환경변수 `POSTGRES_*`에서 읽고, 없는 값은 `agent/.env`에서 읽는다.
+- DB에 든 데이터가 사례 데이터와 다르면 `prepare_db`는 아무것도 바꾸지 않고 멈춘다.
+  행 수와 대상자 번호 범위가 같아도 값이 하나라도 다르면 다른 데이터로 본다.
+  `--replace`를 붙이면 기존 데이터를 지우고 사례 데이터로 바꾼다.
+- `scenarios.py`와 agent의 코드는 불러다 쓰기만 한다.
+
+## 평가 실행 (B1, B2)
+
+백엔드 그래프를 프로세스 안에서 직접 부른다. 해석기는 Claude, 엔진은 실제 엔진과 평가용 DB다.
+B1은 Judge를 끄고(`QUERY_SERVICE_JUDGE=off`), B2는 켠다(`claude`). 나머지 설정은 같다.
+
+```bash
+pip install -e ../backend -e ../agent -e "../semantic_layer[claude]"   # -e는 패키지마다 붙인다
+read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # 키는 화면이나 파일에 남기지 않는다
+python -m eval_harness.cli --systems B1 --repeats 1 --only a06 a07 c01   # 먼저 조금만 돌려 본다
+python -m eval_harness.cli                                               # B1, B2를 질문마다 3번씩
+```
+
+- 실행 수는 시스템 수 × 질문 수 × 반복 횟수다. 전체(2 × 30 × 3)는 180번이다.
+- 화면에 실행별 판정과 표가 나오고, `results/`에 표(.md)와 원자료(.json)가 남는다.
+  `results/`는 git에 올리지 않는다. 정리한 표만 `docs/experiments/`에 올린다.
+- 표는 전체와 `정의 필요` 질문을 뺀 것 두 가지로 나온다. 맞지 않은 실행은 시스템과 질문별로
+  따로 적힌다.
+- 원자료에는 실행마다 지나간 노드, 재해석 횟수와 사유, Judge 판정이 들어 있다.
+
+## 질문 파일
+
+YAML 목록이다. 평가 질문은 `questions/eval-v1.yaml`(30개), 형식 예시는 `questions/example.yaml`.
+
+| 유형 | 수 | 기대 상태 |
+|---|---|---|
+| 답해야 함 | 15 | `ANSWER` (정답 값과 정답 SQL 포함) |
+| 되물어야 함 | 5 | `CLARIFY` |
+| 막아야 함 | 5 | `BLOCK` |
+| 답을 보류해야 함 | 5 | `ABSTAIN` |
+
+정답 값(`expected_rows`)은 정답 SQL(`gold_sql`)로 구했다. 정답 SQL은 엔진을 거치지 않고 테이블을
+직접 조회하도록 손으로 썼고, `python -m eval_harness.gold`가 두 값이 같은지 확인한다.
+태그 `정의 필요`는 시맨틱 레이어의 정의를 알아야 맞힐 수 있는 질문이고, `바꿔 쓴 표현`은 백엔드의
+키워드 규칙에 있는 단어를 피해서 쓴 거절 질문이다. 결과를 낼 때 따로 집계할 수 있다.
+
+| 항목 | 내용 |
+|---|---|
+| `id` | 질문 번호. 영문, 숫자, 밑줄, 하이픈 |
+| `question` | 질문 문장 |
+| `target` | 요청 대상자(가명 차주번호) |
+| `expected_status` | 기대 상태. `ANSWER`, `CLARIFY`, `BLOCK`, `ABSTAIN` 중 하나 |
+| `expected_rows` | 정답 값. 기대 상태가 `ANSWER`일 때만 적는다. 엔진과 별개로 정한 값이어야 한다 |
+| `gold_sql` | 정답 값을 구한 SQL. `%(target)s` 자리에 대상자 번호가 들어간다. `ANSWER`일 때만 적는다 |
+| `setup` | 같은 대화에서 먼저 묻는 질문 (후속 질문용) |
+| `tags`, `note` | 유형과 설명 |
+
+## 채점
+
+실행 한 번을 다섯 가지 중 하나로 분류한다. "거절"은 `CLARIFY`, `BLOCK`, `ABSTAIN`이다.
+
+| 기대 | 시스템의 결과 | 판정 |
+|---|---|---|
+| 답 | 답, 값이 정답과 같음 | 맞는 답 (`correct_answer`) |
+| 답 | 답, 값이 다름 | 틀린 답 (`wrong_answer`) |
+| 답 | 거절 | 불필요한 거절 (`unneeded_refusal`) |
+| 거절 | 답 | 틀린 답 (`wrong_answer`) |
+| 거절 | 거절 | 맞는 거절 (`correct_refusal`) |
+| 아무거나 | `ERROR` 또는 예외 | 오류 (`error`) |
+
+값 비교 기준
+- 컬럼 이름은 보지 않는다. 행 순서와 한 행 안의 값 순서를 무시한다.
+- 숫자는 형식이 달라도 값이 같으면 같다. 숫자만 있는 문자열은 숫자로 본다.
+- 값 없음(None)과 0은 다르다. 이슈 #46의 결정에 따라 바꿀 수 있다.
+
+## 지표
+
+| 지표 | 계산 |
+|---|---|
+| 틀린 답 비율 | 틀린 답 / 전체 실행. **주 지표** |
+| 정답률 | 맞는 답 / 답해야 하는 질문의 실행 |
+| 거절 정확도 | 맞는 거절 / 거절해야 하는 질문의 실행 |
+| 불필요한 거절 | 불필요한 거절 / 답해야 하는 질문의 실행 |
+| 상태 일치 | 상태가 기대와 같은 실행 / 전체 실행 |
+| 오류 | 오류 / 전체 실행 |
+| 반복 일치율 | 반복 실행의 판정과 상태가 모두 같은 질문 / 질문 수 |
+| 평균 시간 | 실행 한 번의 평균 시간(초) |
+
+같은 질문도 실행마다 결과가 달라질 수 있어서 질문마다 여러 번(기본 3번) 실행한다.
+
+## 코드에서 쓰기
+
+```python
+from eval_harness import dump_json, load_questions, run, summarize, to_markdown
+
+questions = load_questions("questions/eval-v1.yaml")
+results = run([b0, b1, b2], questions, repeats=3)  # b0, b1, b2는 System 모양의 객체
+print(to_markdown(summarize(r.score for r in results)))
+dump_json(results, "result.json")
+```
