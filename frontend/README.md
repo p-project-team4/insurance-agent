@@ -67,7 +67,7 @@ pytest tests
 요청: `POST /query`
 
 ```json
-{ "session_id": "a1b2c3d4", "question": "그래서 총 얼마 받은 거야", "target": "1" }
+{ "session_id": "a1b2c3d4", "question": "그래서 총 얼마 받은 거야", "target": "9000101" }
 ```
 
 응답:
@@ -84,7 +84,7 @@ pytest tests
   "evidence": {
     "semantic": { "semantic_rules": [], "default_rules": [], "constraint_rules": [], "time_basis": "data_reference_month=2020-06" },
     "applied_rules": ["적용한 기준"],
-    "scope": { "요청 대상자": "1", "기간": "2024.01~2024.12" },
+    "scope": { "요청 대상자": "9000101", "기간": "2024.01~2024.12" },
     "row_count": 3,
     "empty_reason": "NO_DATA_IN_RANGE | NO_MATCH | null",
     "validation": [{ "check": "검증 항목", "result": "통과" }],
@@ -107,4 +107,4 @@ pytest tests
 - 사이드바에서 요청 대상자를 바꾸면 새 조사로 시작합니다. 대화·근거·세션 ID·회신 보고서가 초기화되고, 예시 질문과 mock 답변의 대상자도 함께 바뀝니다.
 - 요청 대상자 ID는 영문·숫자·한글·`-`·`_` 1~20자만 받습니다. 형식이 틀리면 질문 입력이 막힙니다.
 - 실제 엔진(API 연결)은 대상자를 숫자 가명 차주번호(`join_sn`)로만 조회합니다. API 연결 상태에서 숫자가 아닌 값을 넣으면 사이드바에 안내가 나옵니다.
-- **시연용 요청 대상자: `1`** (TODO #48: 팀이 정한 번호로 바꾸기). 사이드바 기본값이며 `app.py`의 `DEMO_TARGET`에서 바꿉니다. mock 데이터의 `"A"`는 이 값으로 자동 치환되는 자리표시자라 따로 바꾸지 않습니다.
+- **시연용 요청 대상자: `9000101`** (평가용 DB(#53) 사례 1번, 평가 질문 10개가 이 대상자를 씁니다). 사이드바 기본값이며 `app.py`의 `DEMO_TARGET`에서 바꿉니다. 다른 모의DB로 시연하면 그 DB에 있는 번호로 바꿔야 합니다. mock 데이터의 `"A"`는 이 값으로 자동 치환되는 자리표시자라 따로 바꾸지 않습니다.
