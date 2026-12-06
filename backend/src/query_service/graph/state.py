@@ -41,6 +41,7 @@ LOG_FIELDS = (
     "validation",
     "retry_count",
     "retry_reasons",
+    "last_attempt",  # 재해석 한도 초과로 끝난 턴의 마지막 시도 (로그 전용, #47)
     "error",
     "latency_ms",
 )
@@ -110,6 +111,9 @@ class GraphState(TypedDict, total=False):
     feedback: list[str]
     retry_count: int  # 지금까지 한 재해석 횟수 (처음 시도는 0)
     retry_reasons: list[str]  # 시도별 실패 사유 코드. 다음 시도의 엔진 feedback으로 넘긴다
+    # 재해석 한도 초과로 끝난 턴의 마지막 시도 {stage, query_ir, sql}. 응답에는 쓰지 않고
+    # 감사 로그에만 남긴다 (#47). 그 밖의 턴은 None.
+    last_attempt: dict[str, Any] | None
     failure: dict[str, str] | None  # 이번 시도의 실패 {"stage", "code", "message"}
 
     # ---- LLM Judge (judge 노드가 켜져 있을 때만 채움, #26)
@@ -149,6 +153,7 @@ def new_turn_state(session_id: str, question: str, target: str | None, turn: int
         "feedback": [],
         "retry_count": 0,
         "retry_reasons": [],
+        "last_attempt": None,
         "failure": None,
         "judge": [],
         "node_trace": [],

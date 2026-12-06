@@ -180,6 +180,7 @@ QUERY_SERVICE_ENGINE=nl2sql QUERY_SERVICE_ALLOW_MOCK_SCOPE=true uvicorn query_se
 | `node_trace`, `node_ms`, `latency_ms` | 지나간 노드 순서, 노드별·전체 소요 시간(ms) |
 | `query_ir`, `sql`, `row_count`, `truncated`, `empty_reason`, `validation` | 조회 근거 |
 | `retry_count`, `retry_reasons` | 재해석 횟수와 시도별 실패 사유 코드 |
+| `last_attempt` | 재해석 한도를 넘겨 ABSTAIN으로 끝난 턴의 마지막 시도 `{stage, query_ir, sql}` (#47). 응답 `evidence`에는 넣지 않고 로그에만 남긴다. 다른 턴은 `null` |
 | `error` | 오류 |
 
 답변 본문과 표(`answer`, `rows`)는 크기와 개인정보 문제로 로그에 남기지 않는다.
