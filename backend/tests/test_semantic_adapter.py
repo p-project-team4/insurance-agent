@@ -343,3 +343,63 @@ def test_pending_period_reply_through_claude_dto_and_engine(inherit):
         "2018-12",
         "accident_month",
     )
+
+
+@pytest.mark.parametrize(
+    ("reply", "classification", "expected", "calls"),
+    [
+        ("2019년에 접수된 청구가 몇 건인지 집계해 줘", "new_question", "ANSWER", 3),
+        ("그대로 진행하고 기간만 2019년으로 해 줘", "continue", "BLOCK", 2),
+        ("2번", None, "BLOCK", 1),
+        ("fixture@example.invalid 세부 항목을 조회해 줘", None, "BLOCK", 1),
+    ],
+)
+def test_private_unselected_option_allows_only_a_clean_independent_query(
+    reply, classification, expected, calls
+):
+    from unittest.mock import Mock
+
+    from semantic_layer.claude import claude_interpreter
+
+    pytest.importorskip("anthropic")
+    client = Mock()
+    fixture = {"metrics": ["claim_count"], "time_expression": {"kind": "year", "year": 2019}}
+    client.messages.create.side_effect = [
+        wire_response({
+            "status": "CLARIFY",
+            "clarification": "어떤 항목인가요?",
+            "clarify_options": ["지급액 합계", "fixture@example.invalid"],
+        }),
+        wire_response(dict(fixture, pending_action=classification or "")),
+        wire_response(fixture),
+    ]
+    components = mock_components()
+    components.interpreter = SemanticLayerInterpreter(
+        claude_interpreter("fixture", mock_data_only=True, client=client)
+    )
+    engine = Mock(wraps=components.engine)
+    components.engine = engine
+    service = QueryService(components, max_retries=0)
+
+    def ask(question):
+        return service.ask(QueryRequest(session_id="privacy", target="101", question=question))
+
+    assert ask("직접 받은 보험금을 조회해 줘").status == "CLARIFY"
+    assert ask(reply).status == expected
+    assert client.messages.create.call_count == calls
+    payloads = [
+        call.kwargs["messages"][0]["content"] for call in client.messages.create.call_args_list
+    ]
+    assert all("fixture@example.invalid" not in payload for payload in payloads)
+    if calls > 1:
+        isolated = json.loads(payloads[1])
+        assert isolated["question"] == reply
+        assert isolated["pending_clarification"]["original_question"] == ""
+        assert isolated["pending_clarification"]["prompt"]["options"] == []
+    if expected == "ANSWER":
+        assert json.loads(payloads[2])["pending_clarification"] is None
+        engine.run.assert_called_once()
+        ir = engine.run.call_args.args[0]
+        assert (ir.metrics, ir.period.start) == (["claim_count"], "2019-01")
+    else:
+        engine.run.assert_not_called()

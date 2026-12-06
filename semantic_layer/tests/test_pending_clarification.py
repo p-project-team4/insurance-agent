@@ -159,3 +159,27 @@ def test_absent_group_reference_does_not_execute_an_ungrouped_pending_query():
     )
     assert result.status == "CLARIFY" and result.query_ir is None
     assert result.pending_conditions.time_expression.year == 2018
+
+
+@pytest.mark.parametrize(
+    "phrase,expected",
+    [
+        ("지난 2019년 7월", {"kind": "month", "month": "2019-07"}),
+        ("지난 3년", {"kind": "recent_months", "value": 36}),
+        ("최근 6개월", {"kind": "recent_months", "value": 6}),
+        ("작년의 청구 건수", {"kind": "last_year"}),
+        (
+            "2019년 7월부터 2020년 6월까지",
+            {"kind": "range", "start": "2019-07", "end": "2020-06"},
+        ),
+        ("2019년 또는 2020년 청구 건수", None),
+        ("2019년 청구 건수 아니면 전체 기간 사고 건수", None),
+        ("2019년 7월 또는 8월", None),
+        ("작년 또는 최근 6개월", None),
+    ],
+)
+def test_explicit_period_requires_one_grounded_expression(phrase, expected):
+    from semantic_layer.clarification import explicit_period
+
+    period = explicit_period(phrase)
+    assert (period.model_dump() if period else None) == expected

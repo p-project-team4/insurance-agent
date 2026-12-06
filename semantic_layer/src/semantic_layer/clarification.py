@@ -152,12 +152,15 @@ _PERIOD_DETAIL = re.compile(
     r"연초|연말|개월|(?:한|두|세|다음|지난|[0-9]+)\s*달|[~∼]|[0-9]\s*(?:년|월|일)"
 )
 _QUALIFIER = re.compile(
-    r"아니|아닌|아닙|아닐|말고|제외|빼|뺀|대신|또는|혹은|이거나|다음\s*(?:월|해)|"
+    r"아니(?!면)|아닌|아닙|아닐|말고|제외|빼|뺀|대신|다음\s*(?:월|해)|"
     r"(?:년|월|달|일)\s*(?:전|후|뒤|앞)(?![가-힣])|전년|전월|년\s*[초말]"
 )
+_ALTERNATIVE = re.compile(r"또는|혹은|이거나|아니면")
+_METRIC_MENTION = re.compile(r"건수|몇\s*건|지급액|보험금|금액|합계")
+_CALENDAR_PREFIX = re.compile(r"(?<!\w)지난\s*$")
 _RELATIVE_PERIOD = re.compile(
-    r"(?:최근|지난)\s*(?:(?P<count>[1-9][0-9]{0,3})\s*(?P<unit>개월|년)|(?P<half>반년))"
-    r"|올해|작년|이번\s*달"
+    r"(?<!\w)(?:(?:최근|지난)\s*(?:(?P<months>[1-9][0-9]{0,3})\s*개월"
+    r"|(?P<years>[1-9][0-9]{0,2})\s*년|(?P<half>반년))|올해|작년|이번\s*달)"
 )
 
 
@@ -168,16 +171,28 @@ def explicit_period(
     if _QUALIFIER.search(text):
         return None
 
-    def qualified(before: int, after: int) -> bool:
-        remainder = text[:before] + " " + text[after:]
-        return bool(_DATE.search(remainder) or _PERIOD_DETAIL.search(remainder))
+    def qualified(before: int, after: int, *, calendar: bool = False) -> bool:
+        prefix = text[:before]
+        if calendar:
+            prefix = _CALENDAR_PREFIX.sub("", prefix)
+        remainder = prefix + " " + text[after:]
+        if _DATE.search(remainder) or _PERIOD_DETAIL.search(remainder):
+            return True
+        operands = _ALTERNATIVE.split(remainder)
+        # With one date, only alternatives with a named measure on each side
+        # can be treated as unrelated to the period.
+        return len(operands) > 1 and not all(
+            _METRIC_MENTION.search(operand) and "기간" not in operand
+            for operand in operands
+        )
 
     if relative := _RELATIVE_PERIOD.search(text):
         if qualified(*relative.span()):
             return None
-        if relative["count"]:
-            months = int(relative["count"]) * (12 if relative["unit"] == "년" else 1)
-            return RecentMonths(kind="recent_months", value=months)
+        if relative["months"]:
+            return RecentMonths(kind="recent_months", value=int(relative["months"]))
+        if relative["years"]:
+            return RecentMonths(kind="recent_months", value=int(relative["years"]) * 12)
         if relative["half"]:
             return RecentMonths(kind="recent_months", value=6)
         kind = {"올해": "this_year", "작년": "last_year"}.get(relative[0], "this_month")
@@ -198,13 +213,15 @@ def explicit_period(
         suffix = re.match(r"\s*까지", text[end:])
         if suffix:
             end += suffix.end()
-        if bounds[0] <= bounds[1] and not qualified(matches[0].start(), end):
+        if bounds[0] <= bounds[1] and not qualified(
+            matches[0].start(), end, calendar=True
+        ):
             return MonthRange(kind="range", start=bounds[0], end=bounds[1])
         return None
     if len(matches) > 1:
         return None
     if matches:
-        if qualified(*matches[0].span()):
+        if qualified(*matches[0].span(), calendar=True):
             return None
         year, korean_month, iso_month = matches[0].groups()
         month = korean_month or iso_month

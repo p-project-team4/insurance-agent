@@ -3,8 +3,9 @@
 import re
 from typing import Literal, Self
 
-from pydantic import model_validator
+from pydantic import ValidationError, model_validator
 
+from .clarification import ClarificationPrompt, PendingClarification, short_reply
 from .intent import InheritedField, IntentConditions, InterpretedIntent, Model
 from .models import SemanticRequest, SemanticResult
 from .prompt import build_prompt
@@ -191,37 +192,70 @@ def claude_interpreter(
                 }
             )
         ir_fields = {"role", "metrics", "dimensions", "group_by", "period"}
-        payload = request.model_dump_json(
-            include={
-                "question": True,
-                "data_reference_month": True,
-                "feedback": True,
-                "pending_clarification": {
-                    "original_question": True,
-                    "prompt": {"message", "options", "requires_input"},
-                    "exchanges": {
-                        "__all__": {
-                            "prompt": {"message", "options", "requires_input"},
-                            "reply": True,
-                        }
-                    },
-                    "conditions": {
-                        "metrics",
-                        "role",
-                        "group_by",
-                        "dimensions",
-                        "time_dimension",
-                        "time_expression",
-                    },
+        include = {
+            "question": True,
+            "data_reference_month": True,
+            "feedback": True,
+            "pending_clarification": {
+                "original_question": True,
+                "prompt": {"message", "options", "requires_input"},
+                "exchanges": {
+                    "__all__": {
+                        "prompt": {"message", "options", "requires_input"},
+                        "reply": True,
+                    }
                 },
-                "previous_ir": ir_fields,
-                "attempted_ir": ir_fields,
-            }
-        )
-        if contains_private_value(payload):
-            return InterpretedIntent(
+                "conditions": {
+                    "metrics",
+                    "role",
+                    "group_by",
+                    "dimensions",
+                    "time_dimension",
+                    "time_expression",
+                },
+            },
+            "previous_ir": ir_fields,
+            "attempted_ir": ir_fields,
+        }
+        payload = request.model_dump_json(include=include)
+        classify_only = contains_private_value(payload)
+        if classify_only:
+            blocked = InterpretedIntent(
                 status="BLOCK", reason="모의 조회에 식별정보를 포함할 수 없습니다."
             )
+            if (
+                not pending
+                or short_reply(request.question, pending)[0] is not None
+                or not any(
+                    contains_private_value(option)
+                    for clarification in (
+                        pending.prompt,
+                        *(turn.prompt for turn in pending.exchanges),
+                    )
+                    for option in clarification.options
+                )
+                or any(
+                    contains_private_value(text)
+                    for text in pending.policy_inputs(request.question)
+                )
+            ):
+                return blocked
+            # Only classify a clean, potentially independent question. No past text,
+            # conditions or retry context may be carried through the privacy refusal.
+            pending = PendingClarification(
+                target_id=request.target_id,
+                original_question="",
+                prompt=ClarificationPrompt(message=""),
+            )
+            payload = request.model_copy(
+                update={
+                    "pending_clarification": pending,
+                    "attempted_ir": None,
+                    "feedback": [],
+                }
+            ).model_dump_json(include=include)
+            if contains_private_value(payload):
+                return blocked
 
         # Check the stop reason on the raw message before attempting JSON validation.
         message = client.messages.create(
@@ -234,9 +268,23 @@ def claude_interpreter(
         if message.stop_reason == "end_turn":
             for block in message.content:
                 if block.type == "text":
-                    return _ClaudeIntent.model_validate_json(
-                        block.text, strict=True
-                    ).to_domain(pending.conditions if pending else None)
+                    try:
+                        intent = _ClaudeIntent.model_validate_json(
+                            block.text, strict=True
+                        ).to_domain(pending.conditions if pending else None)
+                    except ValidationError:
+                        if classify_only:
+                            return blocked
+                        raise
+                    if classify_only and (
+                        intent.pending_action != "new_question"
+                        or intent.status not in ("RESOLVED", "CLARIFY")
+                        or intent.target_change
+                    ):
+                        return blocked
+                    return intent
+        if classify_only:
+            return blocked
         return InterpretedIntent(
             status="ABSTAIN", reason="완전한 구조화 응답을 얻지 못했습니다."
         )

@@ -549,3 +549,42 @@ def test_free_reply_with_stale_target_classifies_without_old_text(action, status
         assert d.requests[-1]["pending_clarification"] is None
     else:
         d.engine.run.assert_not_called()
+
+
+def test_prefixed_calendar_year_does_not_become_relative_duration():
+    d = Dialogue(
+        dict(PAYMENT, clarification="어느 기간인가요?", metrics=["claim_count"]),
+        dict(ACCEPT, metrics=["claim_count"], time_expression=year(2019)),
+    )
+    assert d.ask("청구 건수는?").status == "CLARIFY"
+    assert d.ask("지난 2019년에").status == "ANSWER"
+    period = d.engine.run.call_args.args[0].period
+    assert (period.start, period.end) == ("2019-01", "2019-12")
+
+
+def test_unhandled_relative_year_does_not_override_interpretation():
+    d = Dialogue(
+        dict(PAYMENT, clarification="어느 기간인가요?", metrics=["claim_count"]),
+        dict(ACCEPT, metrics=["claim_count"], time_expression=year(2019)),
+    )
+    d.ask("청구 건수는?")
+    assert d.ask("재작년에").status == "CLARIFY"
+    d.engine.run.assert_not_called()
+    assert d.state()["pending_clarification"]["conditions"]["time_expression"] is None
+
+
+@pytest.mark.parametrize("alternative", ["또는", "아니면"])
+def test_metric_alternative_preserves_calendar_year(alternative):
+    d = Dialogue(
+        dict(
+            PAYMENT,
+            clarification="어떤 지표인가요?",
+            clarify_options=["청구 건수", "사고 건수"],
+            time_expression=year(2019),
+        ),
+        dict(ACCEPT, metrics=["claim_count"]),
+    )
+    d.ask(f"2019년 청구 건수 {alternative} 사고 건수")
+    assert d.ask("청구 건수").status == "ANSWER"
+    ir = d.engine.run.call_args.args[0]
+    assert (ir.metrics, ir.period.start, ir.period.end) == (["claim_count"], "2019-01", "2019-12")
