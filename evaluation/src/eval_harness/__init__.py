@@ -10,6 +10,8 @@
 - systems.py: 백엔드를 System 모양으로 감싼다. Judge를 끄면 B1, 켜면 B2
 - b0.py: B0. Claude가 테이블 정의만 보고 SQL을 직접 쓰고, 읽기 전용 실행기로 실행한다 (#27)
 - cli.py: 평가 실행 명령 (python -m eval_harness.cli)
+- injection.py: Judge 평가. 틀린 해석을 넣어서 Judge가 잡는지 본다
+  (python -m eval_harness.injection)
 
 채점과 집계는 backend와 agent를 불러오지 않는다. 비교할 시스템은 System 모양의 객체로 받는다.
 prepare_db, gold, b0는 DB와 agent 패키지를, systems는 backend 패키지를 쓴다.

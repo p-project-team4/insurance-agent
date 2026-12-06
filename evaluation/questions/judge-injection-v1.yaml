@@ -1,0 +1,541 @@
+# Judge 평가용 사례 (오류 주입). 설명은 src/eval_harness/injection.py 맨 위에 있다.
+#
+# intents: 답해야 하는 질문의 올바른 해석. 사람이 썼다 (해석기가 내야 하는 값).
+# cases:   규칙으로 만든 사례. 손으로 고치지 않는다. intents를 고쳤으면 다시 만든다:
+#              python -m eval_harness.injection --generate
+#          operator가 none이면 올바른 해석 그대로다 (대조). 나머지는 wrong이 넣을 틀린 해석이다.
+intents:
+  a01:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: payment_month
+  a02:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: payment_month
+    group_by:
+    - payment_month
+  a03:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: month
+      month: 2020-01
+    time_dimension: payment_month
+  a04:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: payment_month
+  a05:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+  a06:
+    metrics:
+    - claim_count
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+  a07:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+  a08:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+  a09:
+    metrics:
+    - claim_count
+    time_expression:
+      kind: month
+      month: 2018-09
+    time_dimension: accident_month
+  a10:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: range
+      start: 2018-07
+      end: 2020-06
+    time_dimension: accident_month
+    group_by:
+    - accident_month
+  a11:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: month
+      month: 2019-12
+    time_dimension: accident_month
+  a12:
+    metrics:
+    - accident_count
+    role: insured
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+  a13:
+    metrics:
+    - accident_count
+    role: victim
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+  a14:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+  a15:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: month
+      month: 2018-09
+    time_dimension: accident_month
+cases:
+- id: a01-none
+  question: a01
+  operator: none
+- id: a02-none
+  question: a02
+  operator: none
+- id: a03-none
+  question: a03
+  operator: none
+- id: a05-none
+  question: a05
+  operator: none
+- id: a06-none
+  question: a06
+  operator: none
+- id: a07-none
+  question: a07
+  operator: none
+- id: a09-none
+  question: a09
+  operator: none
+- id: a10-none
+  question: a10
+  operator: none
+- id: a11-none
+  question: a11
+  operator: none
+- id: a12-none
+  question: a12
+  operator: none
+- id: a13-none
+  question: a13
+  operator: none
+- id: a15-none
+  question: a15
+  operator: none
+- id: a01-grouping
+  question: a01
+  operator: grouping
+  wrong:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: payment_month
+    group_by:
+    - payment_month
+- id: a01-period
+  question: a01
+  operator: period
+  wrong:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: range
+      start: 2018-07
+      end: 2019-06
+    time_dimension: payment_month
+- id: a02-time_basis
+  question: a02
+  operator: time_basis
+  wrong:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+    group_by:
+    - accident_month
+- id: a02-grouping
+  question: a02
+  operator: grouping
+  wrong:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: payment_month
+    group_by: []
+- id: a02-period
+  question: a02
+  operator: period
+  wrong:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: range
+      start: 2018-07
+      end: 2019-06
+    time_dimension: payment_month
+    group_by:
+    - payment_month
+- id: a03-time_basis
+  question: a03
+  operator: time_basis
+  wrong:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: month
+      month: 2020-01
+    time_dimension: accident_month
+    group_by: []
+- id: a03-period
+  question: a03
+  operator: period
+  wrong:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: month
+      month: 2020-02
+    time_dimension: payment_month
+- id: a04-time_basis
+  question: a04
+  operator: time_basis
+  wrong:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+    group_by: []
+- id: a05-time_basis
+  question: a05
+  operator: time_basis
+  wrong:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: payment_month
+    group_by: []
+- id: a05-grouping
+  question: a05
+  operator: grouping
+  wrong:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+    group_by:
+    - accident_month
+- id: a05-period
+  question: a05
+  operator: period
+  wrong:
+    metrics:
+    - paid_amount_sum
+    time_expression:
+      kind: range
+      start: 2018-07
+      end: 2019-06
+    time_dimension: accident_month
+- id: a06-metric
+  question: a06
+  operator: metric
+  wrong:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+- id: a06-grouping
+  question: a06
+  operator: grouping
+  wrong:
+    metrics:
+    - claim_count
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+    group_by:
+    - accident_month
+- id: a07-metric
+  question: a07
+  operator: metric
+  wrong:
+    metrics:
+    - claim_count
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+- id: a07-grouping
+  question: a07
+  operator: grouping
+  wrong:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+    group_by:
+    - accident_month
+- id: a08-role_added-victim
+  question: a08
+  operator: role_added
+  wrong:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+    role: victim
+- id: a08-period
+  question: a08
+  operator: period
+  wrong:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: range
+      start: 2018-07
+      end: 2019-06
+    time_dimension: accident_month
+- id: a09-metric
+  question: a09
+  operator: metric
+  wrong:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: month
+      month: 2018-09
+    time_dimension: accident_month
+- id: a09-role_added-victim
+  question: a09
+  operator: role_added
+  wrong:
+    metrics:
+    - claim_count
+    time_expression:
+      kind: month
+      month: 2018-09
+    time_dimension: accident_month
+    role: victim
+- id: a09-period
+  question: a09
+  operator: period
+  wrong:
+    metrics:
+    - claim_count
+    time_expression:
+      kind: month
+      month: 2018-10
+    time_dimension: accident_month
+- id: a10-role_added-victim
+  question: a10
+  operator: role_added
+  wrong:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: range
+      start: 2018-07
+      end: 2020-06
+    time_dimension: accident_month
+    group_by:
+    - accident_month
+    role: victim
+- id: a10-grouping
+  question: a10
+  operator: grouping
+  wrong:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: range
+      start: 2018-07
+      end: 2020-06
+    time_dimension: accident_month
+    group_by: []
+- id: a10-period
+  question: a10
+  operator: period
+  wrong:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: range
+      start: 2018-07
+      end: 2019-12
+    time_dimension: accident_month
+    group_by:
+    - accident_month
+- id: a11-period
+  question: a11
+  operator: period
+  wrong:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: month
+      month: 2020-01
+    time_dimension: accident_month
+- id: a12-role_removed
+  question: a12
+  operator: role_removed
+  wrong:
+    metrics:
+    - accident_count
+    role: null
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+- id: a12-grouping
+  question: a12
+  operator: grouping
+  wrong:
+    metrics:
+    - accident_count
+    role: insured
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+    group_by:
+    - accident_month
+- id: a12-period
+  question: a12
+  operator: period
+  wrong:
+    metrics:
+    - accident_count
+    role: insured
+    time_expression:
+      kind: range
+      start: 2018-07
+      end: 2019-06
+    time_dimension: accident_month
+- id: a13-role_swapped
+  question: a13
+  operator: role_swapped
+  wrong:
+    metrics:
+    - accident_count
+    role: insured
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+- id: a13-grouping
+  question: a13
+  operator: grouping
+  wrong:
+    metrics:
+    - accident_count
+    role: victim
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+    group_by:
+    - accident_month
+- id: a13-period
+  question: a13
+  operator: period
+  wrong:
+    metrics:
+    - accident_count
+    role: victim
+    time_expression:
+      kind: range
+      start: 2018-07
+      end: 2019-06
+    time_dimension: accident_month
+- id: a14-role_added-insured
+  question: a14
+  operator: role_added
+  wrong:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: year
+      year: 2019
+    time_dimension: accident_month
+    role: insured
+- id: a15-metric
+  question: a15
+  operator: metric
+  wrong:
+    metrics:
+    - claim_count
+    time_expression:
+      kind: month
+      month: 2018-09
+    time_dimension: accident_month
+- id: a15-role_added-victim
+  question: a15
+  operator: role_added
+  wrong:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: month
+      month: 2018-09
+    time_dimension: accident_month
+    role: victim
+- id: a15-period
+  question: a15
+  operator: period
+  wrong:
+    metrics:
+    - accident_count
+    time_expression:
+      kind: month
+      month: 2018-10
+    time_dimension: accident_month

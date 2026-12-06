@@ -31,6 +31,21 @@ _RUN_ID = re.compile(r"[A-Za-z0-9]{1,8}")
 MAX_REPEATS = 999
 
 
+def session_id_for(system: str, run_id: str, question_id: str, repeat: int) -> str:
+    return f"{system}-{run_id}-{question_id}-r{repeat}"
+
+
+def question_id_of(session_id: str) -> str:
+    """run이 만든 session_id에서 질문 id를 꺼낸다.
+
+    시스템 이름과 run_id에는 하이픈이 없으므로 앞의 두 칸을 떼고, 끝의 반복 번호(-r숫자)를 뗀다.
+    질문마다 다르게 동작해야 하는 시스템(오류 주입)이 지금 어느 질문인지 알 때 쓴다.
+    """
+    _, _, rest = session_id.split("-", 2)
+    question_id, _, _ = rest.rpartition("-r")
+    return question_id
+
+
 class RunResult(BaseModel):
     """실행 한 번의 채점 결과와 시스템이 돌려준 원래 결과."""
 
@@ -97,7 +112,7 @@ def run(
     for system in systems:
         for question in questions:
             for repeat in range(1, repeats + 1):
-                session_id = f"{system.name}-{run_id}-{question.id}-r{repeat}"
+                session_id = session_id_for(system.name, run_id, question.id, repeat)
                 outcome, setup_statuses = _ask(system, session_id, question, clock)
                 result = RunResult(
                     score=score(system.name, question, repeat, outcome),
