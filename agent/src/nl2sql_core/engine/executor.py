@@ -92,6 +92,9 @@ class PostgresExecutor:
     """PostgreSQL 실행기. connect 를 넘기면 접속 방식을 바꿀 수 있다 (연결은 쓰고 닫는다).
 
     기간을 기억(캐시)하지 않는다. 질문마다 session() 안에서 기간을 읽고 본 조회를 한다.
+
+    connect_timeout_seconds 는 connect 를 직접 넘기면 쓰이지 않는다 (넘긴 connect 가 알아서 정한다).
+    psycopg 는 2초 미만 값을 2초로 올린다.
     """
 
     def __init__(
@@ -100,13 +103,16 @@ class PostgresExecutor:
         *,
         timeout_seconds: float | None = None,
         max_rows: int | None = None,
+        connect_timeout_seconds: int | None = None,
     ) -> None:
         settings = None
         if connect is None or timeout_seconds is None or max_rows is None:
             settings = get_settings()
         if connect is None:
             dsn = settings.readonly_dsn()
-            connect = lambda: psycopg.connect(dsn)  # noqa: E731
+            ct = connect_timeout_seconds or settings.db_connect_timeout_seconds
+            # 접속 대기 제한: DB가 응답하지 않을 때 무한정 기다리지 않는다
+            connect = lambda: psycopg.connect(dsn, connect_timeout=ct)  # noqa: E731
         self._connect = connect
         self.timeout_ms = int((timeout_seconds or settings.query_timeout_seconds) * 1000)
         self.max_rows = max_rows or settings.query_max_rows
