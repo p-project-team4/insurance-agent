@@ -126,12 +126,56 @@ def test_no_match_zero_rows(ex):
     assert r.rows == [] and r.row_count == 0
 
 
-def test_no_match_aggregate_null_becomes_zero(ex):
-    # 사례 5: 9000503 은 피보험자로는 사고가 없다 -> 지급 합계 NULL -> 0
+def test_no_match_aggregate_paid_sum_is_null(ex):
+    # 사례 5: 9000503 은 피보험자로는 사고가 없다 -> DB 가 0줄 -> 지급액 합계는 비움(None)
     r = run(make_ir(9000503, ["paid_amount_sum"]), SCOPE, executor=ex)
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason == EmptyReason.NO_MATCH
+    assert r.rows == [[None]]
+    assert "조건에 맞는 행이 없어 합계를 비워 둠" in r.applied_rules
+    assert "조건에 맞는 행이 없어 0으로 표시" not in r.applied_rules
+
+
+def test_no_match_aggregate_count_is_zero(ex):
+    # 건수 지표는 기록이 없으면 0 으로 채운다
+    r = run(make_ir(9000503, ["accident_count"]), SCOPE, executor=ex)
     assert r.status == EngineStatus.EXECUTED and r.empty_reason == EmptyReason.NO_MATCH
     assert r.rows == [[0]]
     assert "조건에 맞는 행이 없어 0으로 표시" in r.applied_rules
+
+
+def _find_subject(ex, sql: str) -> int:
+    with ex.session() as sess:
+        out = sess.execute(sql, [])
+    assert out.rows, "사례 데이터에서 대상자를 찾지 못했다"
+    return int(out.rows[0][0])
+
+
+def test_no_payment_records_is_no_match(ex):
+    # 피보험자로 낸 사고가 없는 대상자 -> 지급 기록 0개
+    sn = _find_subject(
+        ex,
+        "SELECT v.join_sn FROM sdb1_i_pt_vctm v WHERE v.join_sn_typ = '1' AND NOT EXISTS ("
+        "SELECT 1 FROM sdb1_i_pt_accd a WHERE a.join_sn = v.join_sn AND a.join_sn_typ = '1') "
+        "ORDER BY v.join_sn LIMIT 1",
+    )
+    r = run(make_ir(sn, ["paid_amount_sum"]), SCOPE, executor=ex)
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason == EmptyReason.NO_MATCH
+    assert r.rows == [[None]]
+    assert "조건에 맞는 행이 없어 합계를 비워 둠" in r.applied_rules
+
+
+def test_payment_records_with_zero_sum_is_real_zero(ex):
+    # 지급 기록은 있고 지급액 합계가 0인 대상자(피보험자) -> 실제 0, 기록 없음 아님
+    sn = _find_subject(
+        ex,
+        "SELECT a.join_sn FROM sdb1_i_pt_accd a JOIN sdb1_i_pt_pmntdtl p "
+        "ON p.accd_sn = a.accd_sn AND p.req_sn = a.req_sn WHERE a.join_sn_typ = '1' "
+        "GROUP BY a.join_sn HAVING SUM(p.pmnt_amt) = 0 ORDER BY a.join_sn LIMIT 1",
+    )
+    r = run(make_ir(sn, ["paid_amount_sum"]), SCOPE, executor=ex)
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason is None
+    assert r.columns == ["paid_amount_sum"] and r.rows == [[0]]
+    assert "조건에 맞는 행이 없어 0으로 표시" not in r.applied_rules
 
 
 def test_out_of_range_abstains(ex):

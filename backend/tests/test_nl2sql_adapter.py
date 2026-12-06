@@ -73,10 +73,18 @@ def test_executes_through_engine_run() -> None:
     assert r.elapsed_ms is not None
 
 
-def test_zero_count_marks_no_match() -> None:
-    r = Nl2SqlEngineAdapter(FakeExecutor(rows=[(0,)])).run(ir(), SCOPE)
+def test_zero_rows_marks_no_match_and_shows_zero() -> None:
+    r = Nl2SqlEngineAdapter(FakeExecutor(rows=[])).run(ir(), SCOPE)
     assert r.status is EngineStatus.EXECUTED
     assert r.empty_reason == "NO_MATCH"
+    assert r.rows == [[0]]
+
+
+def test_row_with_zero_value_is_real_zero() -> None:
+    r = Nl2SqlEngineAdapter(FakeExecutor(rows=[(0,)])).run(ir(), SCOPE)
+    assert r.status is EngineStatus.EXECUTED
+    assert r.empty_reason is None
+    assert r.rows == [[0]]
 
 
 def test_out_of_range_abstains_without_executing() -> None:

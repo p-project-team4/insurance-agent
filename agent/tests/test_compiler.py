@@ -41,7 +41,7 @@ def test_claim_count_insured_exact():
     c = compile_ir(ir(role="insured"), SCOPE)
     assert c.sql == (
         "SELECT COUNT(DISTINCT (a.accd_sn, a.req_sn)) AS claim_count "
-        f"FROM sdb1_i_pt_accd a WHERE {INSURED}{ACCD_PERIOD}"
+        f"FROM sdb1_i_pt_accd a WHERE {INSURED}{ACCD_PERIOD} HAVING COUNT(*) > 0"
     )
     assert c.params == (9000101, "201901", "201912")
     assert c.columns == ["claim_count"]
@@ -52,7 +52,7 @@ def test_accident_count_victim_exact():
     c = compile_ir(ir(metrics=["accident_count"], role="victim"), SCOPE)
     assert c.sql == (
         "SELECT COUNT(DISTINCT a.accd_sn) AS accident_count FROM sdb1_i_pt_accd a "
-        f"WHERE (a.accd_sn, a.req_sn) IN ({VICTIM_SUB}){ACCD_PERIOD}"
+        f"WHERE (a.accd_sn, a.req_sn) IN ({VICTIM_SUB}){ACCD_PERIOD} HAVING COUNT(*) > 0"
     )
     assert c.params == (9000101, "201901", "201912")
     assert c.tables == frozenset({"sdb1_i_pt_accd", "sdb1_i_pt_vctm"})
@@ -65,7 +65,7 @@ def test_investigated_exact_role_none():
         "FROM sdb1_i_pt_pmnt p WHERE (p.accd_sn, p.req_sn) IN ("
         "SELECT a.accd_sn, a.req_sn FROM sdb1_i_pt_accd a "
         f"WHERE (({INSURED}) OR (a.accd_sn, a.req_sn) IN ({VICTIM_SUB})){ACCD_PERIOD}) "
-        "AND p.is_pmnt_invst = '1'"
+        "AND p.is_pmnt_invst = '1' HAVING COUNT(*) > 0"
     )
     assert c.params == (9000101, 9000101, "201901", "201912")
     assert c.tables == frozenset({"sdb1_i_pt_pmnt", "sdb1_i_pt_accd", "sdb1_i_pt_vctm"})
@@ -78,7 +78,7 @@ def test_paid_amount_exact_with_payment_period():
     assert c.sql == (
         "SELECT CAST(SUM(p.pmnt_amt) AS BIGINT) AS paid_amount_sum FROM sdb1_i_pt_pmntdtl p "
         "WHERE (p.accd_sn, p.req_sn) IN (SELECT a.accd_sn, a.req_sn FROM sdb1_i_pt_accd a "
-        f"WHERE {INSURED}) AND p.pmnt_dt BETWEEN %s AND %s"
+        f"WHERE {INSURED}) AND p.pmnt_dt BETWEEN %s AND %s HAVING COUNT(*) > 0"
     )
     assert c.params == (9000101, "201901", "201912")
     assert c.tables == frozenset({"sdb1_i_pt_pmntdtl", "sdb1_i_pt_accd"})
@@ -89,7 +89,7 @@ def test_paid_amount_accident_period_filters_accident_set():
     assert c.sql == (
         "SELECT CAST(SUM(p.pmnt_amt) AS BIGINT) AS paid_amount_sum FROM sdb1_i_pt_pmntdtl p "
         "WHERE (p.accd_sn, p.req_sn) IN (SELECT a.accd_sn, a.req_sn FROM sdb1_i_pt_accd a "
-        f"WHERE (a.accd_sn, a.req_sn) IN ({VICTIM_SUB}){ACCD_PERIOD})"
+        f"WHERE (a.accd_sn, a.req_sn) IN ({VICTIM_SUB}){ACCD_PERIOD}) HAVING COUNT(*) > 0"
     )
     assert c.params == (9000101, "201901", "201912")
 
@@ -188,6 +188,18 @@ def test_duplicate_metric_listed_once():
 def test_no_group_no_order_by():
     c = compile_ir(ir(role="insured"), SCOPE)
     assert "GROUP BY" not in c.sql and "ORDER BY" not in c.sql
+
+
+def test_ungrouped_has_having_and_grouped_does_not():
+    for m in METRICS:
+        plain = compile_ir(ir(metrics=[m]), SCOPE)
+        assert plain.sql.endswith(" HAVING COUNT(*) > 0")
+        grouped = compile_ir(ir(metrics=[m], group_by=["accident_month"]), SCOPE)
+        assert "HAVING" not in grouped.sql
+    paid = compile_ir(
+        ir(metrics=["paid_amount_sum"], role="insured", period=period("payment_month")), SCOPE
+    )
+    assert paid.sql.endswith("AND p.pmnt_dt BETWEEN %s AND %s HAVING COUNT(*) > 0")
 
 
 # ---------------------------------------------------------------- 모든 조합의 공통 성질

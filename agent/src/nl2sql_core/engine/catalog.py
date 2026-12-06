@@ -26,6 +26,7 @@ class MetricDef:
     expr: str  # SELECT 식 (별칭 a 또는 p 사용)
     extra_where: str | None = None  # 기준 테이블에 거는 고정 조건
     rules: tuple[str, ...] = ()
+    empty_value: int | None = 0  # 묶음 없는 집계에서 조건에 맞는 행이 없을 때 채우는 값
 
 
 @dataclass(frozen=True)
@@ -70,6 +71,7 @@ METRICS: dict[str, MetricDef] = {
             "payment",
             PMNTDTL,
             "CAST(SUM(p.pmnt_amt) AS BIGINT)",
+            empty_value=None,  # 빈 집합의 합계는 결측 (시맨틱 카탈로그와 동일)
             rules=(
                 "지급액은 지급상세(pt_pmntdtl)에서만 더한다 (심사결과 테이블과 JOIN하면 부푼다)",
                 "환수는 데이터에서 음수로 구분되지 않아 기록된 금액을 그대로 더한다",

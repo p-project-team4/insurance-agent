@@ -132,7 +132,7 @@ def test_victim_role_counts(loaded):
     # 사고 5,1 의 피해자: 0, Y, Z / 사고 5,2 의 피해자: 0, X, Z
     # Z: 피보험자 0건, 피해자 2건 (사고 5,1 과 5,2) -> 역할 없음 2건
     _, rows = run(loaded, 9000503, ["claim_count"], role="insured")
-    assert rows == [(0,)]
+    assert rows == []  # 조건에 맞는 행이 없으면 DB 가 0줄을 준다 (HAVING COUNT(*) > 0)
     _, rows = run(loaded, 9000503, ["claim_count"], role="victim")
     assert rows == [(2,)]
     _, rows = run(loaded, 9000503, ["claim_count"], role=None)
@@ -144,9 +144,9 @@ def test_victim_role_counts(loaded):
     # 사고 단위 지급: Z 의 사고 2건 전체 지급 = (100+200+300) + (400+500+600) = 2100
     _, rows = run(loaded, 9000503, ["paid_amount_sum"], role="victim")
     assert rows == [(2100,)]
-    # Z 는 피보험자로는 사고가 없다 -> 합계 NULL
+    # Z 는 피보험자로는 사고가 없다 -> 조건에 맞는 행 0개 -> 0줄
     _, rows = run(loaded, 9000503, ["paid_amount_sum"], role="insured")
-    assert rows == [(None,)]
+    assert rows == []
 
 
 def test_role_none_does_not_double_count(loaded):
@@ -196,7 +196,7 @@ def test_investigated_claim_count(loaded):
     # 데이터의 지급조사 여부는 모두 '0'. 사례 6 의 REQ 2 한 건만 '1' 로 바꿔 센다 (임시 스키마).
     sn = 9000601
     _, rows = run(loaded, sn, ["investigated_claim_count"])
-    assert rows == [(0,)]
+    assert rows == []  # 지급조사 행이 없다 -> 0줄
     acc = 90_000_000 + 6 * 100 + 1
     loaded.execute(
         "UPDATE sdb1_i_pt_pmnt SET is_pmnt_invst = '1' WHERE accd_sn = %s AND req_sn = 2", (acc,)
@@ -216,12 +216,12 @@ def test_investigated_claim_count(loaded):
 
 
 def test_unlinked_claim_not_counted_without_accd_row(loaded):
-    # 사례 9: 9000901 의 청구는 PT_ACCD 행이 없다 -> 사고 집합에 안 잡혀 건수 0, 지급 합계 NULL.
+    # 사례 9: 9000901 의 청구는 PT_ACCD 행이 없다 -> 사고 집합에 안 잡혀 조건에 맞는 행이 없어 0줄.
     # 9000902 는 PT_ACCD 행이 있어 지급 600 (지급월 202001)
     _, rows = run(loaded, 9000901, ["claim_count"])
-    assert rows == [(0,)]
+    assert rows == []
     _, rows = run(loaded, 9000901, ["paid_amount_sum"])
-    assert rows == [(None,)]
+    assert rows == []
     _, rows = run(loaded, 9000902, ["paid_amount_sum"])
     assert rows == [(600,)]
 
@@ -231,4 +231,4 @@ def test_all_metrics_and_roles_execute(loaded):
     for metric in ("claim_count", "accident_count", "investigated_claim_count", "paid_amount_sum"):
         for role in ("insured", "victim", None):
             c, rows = run(loaded, 9000101, [metric], role=role)
-            assert len(rows) == 1 and len(c.columns) == 1
+            assert len(rows) <= 1 and len(c.columns) == 1
