@@ -76,7 +76,7 @@ def select_answer(idx: int):
 def send(question: str):
     st.session_state.messages.append({"role": "user", "text": question})
     with st.spinner("조회 중..."):
-        resp = ask(st.session_state.session_id, question, st.session_state.target)
+        resp = ask(st.session_state.session_id, question, st.session_state.target.strip())
     st.session_state.messages.append({"role": "assistant", "resp": resp, "at": datetime.now().strftime("%H:%M:%S")})
     st.session_state.selected = len(st.session_state.messages) - 1
 
