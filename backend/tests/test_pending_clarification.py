@@ -391,6 +391,7 @@ def test_judge_clarification_resumes_through_semantic_and_judge():
     assert answer.status == "ANSWER"
     assert d.requests[-1]["question"] == "payment" and d.requests[-1]["previous_ir"] is None
     assert judge.check.call_args.args[2] is None
+    assert judge.check.call_args.kwargs["confirmed_context"] == [original, "payment"]
     assert answer.evidence.query_ir["period"] == {
         "start": "2018-01",
         "end": "2018-12",

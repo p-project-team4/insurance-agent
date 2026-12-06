@@ -187,6 +187,16 @@ class RuleScopeChecker:
         out_of_range = [ym for ym in mentions if not self._in_range(*ym)]
         if not out_of_range:
             return Decision.passed()
+        return self._out_of_range()
+
+    def check_period(self, period: Period) -> Decision:
+        start = self.data_start.strftime("%Y-%m")
+        end = self.data_end.strftime("%Y-%m")
+        if period.end < start or period.start > end:
+            return self._out_of_range()
+        return Decision.passed()
+
+    def _out_of_range(self) -> Decision:
         period = f"{self.data_start:%Y.%m}~{self.data_end:%Y.%m}"
         return Decision(
             hit=True,

@@ -29,7 +29,7 @@ from typing import Any
 from semantic_layer.clarification import (
     ClarificationPrompt,
     PendingClarification,
-    calendar_literal,
+    explicit_period,
     short_reply,
 )
 from semantic_layer.intent import IntentConditions
@@ -233,7 +233,8 @@ def make_nodes(
             }
         if kind in ("choice", "confirm"):
             return {}
-        d = c.clarify.check(state["question"], state.get("target"), current_history(state))
+        history = [] if state.get("fresh_question") else current_history(state)
+        d = c.clarify.check(state["question"], state.get("target"), history)
         update = _decision_update(Status.CLARIFY, d)
         if d.hit and pending:
             # Preserve the detector stop. Interpretation distinguishes a related
@@ -276,6 +277,7 @@ def make_nodes(
             return {
                 "pending_clarification": None,
                 "fresh_question": True,
+                "detected_clarification": None,
                 "pending_policy_stop": None,
                 "attempted_ir": None,
                 "feedback": [],
@@ -287,14 +289,7 @@ def make_nodes(
         # Dates can be supplied in pieces ("2018년 사고 건수", then "3월만").
         # Present the resolved dates to the same scope policy before executing.
         if pending and i.resolved and not i.starts_new_question and i.query_ir.period:
-            period = i.query_ir.period
-            start_year, start_month = period.start.split("-")
-            end_year, end_month = period.end.split("-")
-            if start_month == "01" and end_month == "12":
-                dates = f"{start_year}년 ~ {end_year}년"
-            else:
-                dates = f"{start_year}년 {start_month}월 ~ {end_year}년 {end_month}월"
-            decision = c.scope.check(dates, state.get("target"), current_history(state))
+            decision = c.scope.check_period(i.query_ir.period)
             if decision.hit:
                 return _decision_update(Status.ABSTAIN, decision)
         update = _interpretation_update(i)
@@ -369,6 +364,12 @@ def make_nodes(
             for error in d.error_types:
                 for field in disputed.get(error, ()):
                     conditions.pop(field, None)
+                    if field == "metrics":
+                        conditions["needs_metric_confirmation"] = True
+                        # Evidence starts after the disputed turn in the next checkpoint.
+                        conditions["metric_evidence_start"] = (
+                            len(pending.exchanges) + 2 if pending else 1
+                        )
             update["pending_conditions"] = conditions
         return update
 
@@ -507,7 +508,7 @@ def make_nodes(
                         original_question=state["question"],
                         prompt=prompt,
                         conditions=conditions
-                        or IntentConditions(time_expression=calendar_literal(state["question"])),
+                        or IntentConditions(time_expression=explicit_period(state["question"])),
                     )
                 update["pending_clarification"] = pending.model_dump(mode="json")
         # 답한 턴의 IR만 다음 턴 맥락(previous_ir)으로 남긴다. 그 밖의 턴은 이전 값을 유지한다.

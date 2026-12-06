@@ -144,7 +144,7 @@ def test_claude_call() -> None:
     assert set(schema["properties"]) == {"verdict", "error_types", "reason", "clarify_options"}
     assert set(schema["required"]) == {"verdict", "reason"}
     assert schema["additionalProperties"] is False
-    assert '"anyOf"' not in json.dumps(schema) and '"$defs"' not in schema
+    assert '"anyOf"' not in json.dumps(schema) and "$defs" not in schema
     # system: 지침 + 오류 종류 + 해석기와 같은 보험 카탈로그. 질문은 넣지 않는다.
     assert "<CATALOG>" in args["system"] and "accident_count" in args["system"]
     assert all(error_type in args["system"] for error_type in ERROR_TYPES)

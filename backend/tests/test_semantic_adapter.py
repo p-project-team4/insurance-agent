@@ -328,6 +328,12 @@ def test_pending_period_reply_through_claude_dto_and_engine(inherit):
     engine.run.assert_not_called()
     assert ask("2018년").status == "ANSWER"
     assert client.messages.create.call_count == 2
+    wire = json.loads(client.messages.create.call_args.kwargs["messages"][0]["content"])
+    assert wire["question"] == "2018년"
+    pending = wire["pending_clarification"]
+    assert pending["original_question"] == "청구 건수는?"
+    assert pending["conditions"]["metrics"] == ["claim_count"]
+    assert pending["conditions"]["time_expression"] is None
     assert engine.run.call_count == 1
     ir = engine.run.call_args.args[0]
     assert (ir.metrics, ir.role, ir.period.start, ir.period.end, ir.period.date_type) == (

@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
 # EngineResult·EngineStatus는 공용 계약(insurance_common)에 있다. 여기서 다시 내보낸다.
-from insurance_common import QueryIR
+from insurance_common import Period, QueryIR
 from insurance_common.contracts import (
     EmptyReason,
     EngineResult,
@@ -153,6 +153,8 @@ class Guard(Protocol):
 
 
 class ScopeChecker(Protocol):
+    def check_period(self, period: Period) -> Decision: ...
+
     def check(self, question: str, target: str | None, history: list[dict]) -> Decision: ...
 
 

@@ -40,6 +40,12 @@ def test_corrected_period_survives_downstream_clarification(source):
     assert d.ask(reply).status == "ANSWER"
     assert d.engine.run.call_args.args[0].period.start == "2019-01"
     assert d.engine.run.call_count == (1 if source == "judge" else 2)
+    correction = "기간은 2019년으로 조회해 주세요"
+    first, second = judge.check.call_args_list
+    assert first.kwargs["confirmed_context"] == [ORIGINAL, correction]
+    assert second.kwargs["confirmed_context"] == [ORIGINAL, correction, "지급월 기준"]
+    for call in (first, second):
+        assert (call.args[1].period.start, call.args[1].period.end) == ("2019-01", "2019-12")
 
 
 @pytest.mark.parametrize(
@@ -378,3 +384,168 @@ def test_complete_lookup_that_names_the_offered_metric_keeps_pending():
     assert d.ask("2018년 지급액 합계를 조회해 주세요").status == "ANSWER"
     assert d.requests[-1]["pending_clarification"]["original_question"] == ORIGINAL
     assert d.engine.run.call_args.args[0].metrics == ["paid_amount_sum"]
+
+
+@pytest.mark.parametrize(
+    "reply,candidate",
+    [
+        ("2018년이 아니라 전체 기간으로 조회해 주세요", dict(PAYMENT, pending_action="continue")),
+        ("2019년은 빼고 조회해 줘", dict(ACCEPT, time_expression=year(2018))),
+        (
+            "2019년 3월 한 달 전",
+            dict(ACCEPT, time_expression={"kind": "month", "month": "2019-02"}),
+        ),
+        (
+            "2019년 3월의 다음 달",
+            dict(ACCEPT, time_expression={"kind": "month", "month": "2019-04"}),
+        ),
+    ],
+)
+def test_qualified_date_never_pins_an_excluded_or_anchor_date(reply, candidate):
+    d = Dialogue(PAYMENT, candidate, ACCEPT)
+    d.ask("2018년부터 2019년까지 직접 수령한 보험금은?")
+    assert d.ask(reply).status == "CLARIFY"
+    d.engine.run.assert_not_called()
+    assert d.state()["pending_clarification"]["conditions"]["time_expression"] is None
+    assert d.ask("2019년 2월").status == "ANSWER"
+    period = d.engine.run.call_args.args[0].period
+    assert (period.start, period.end) == ("2019-02", "2019-02")
+
+
+@pytest.mark.parametrize("downstream", [False, True])
+def test_recent_months_survive_basis_confirmation(downstream):
+    recent = {"kind": "recent_months", "value": 6}
+    initial = dict(CLAIM, time_expression=recent)
+    judge = Mock()
+    if downstream:
+        judge.check.side_effect = [BASIS, PASS]
+    else:
+        initial.update(
+            status="CLARIFY",
+            clarification=BASIS.message,
+            clarify_options=list(BASIS.clarify_options),
+        )
+        judge.check.return_value = PASS
+    d = Dialogue(
+        initial, dict(ACCEPT, metrics=["claim_count"], time_dimension="accident_month"), judge=judge
+    )
+    assert d.ask("최근 6개월 청구 건수는?").status == "CLARIFY"
+    d.engine.run.assert_not_called()
+    assert d.ask("사고월 기준").status == "ANSWER"
+    ir = d.engine.run.call_args.args[0]
+    assert (ir.metrics, ir.period.start, ir.period.end, ir.period.date_type) == (
+        ["claim_count"],
+        "2020-01",
+        "2020-06",
+        "accident_month",
+    )
+
+
+@pytest.mark.parametrize("end,expected", [("2018-09", "ANSWER"), ("2018-05", "ABSTAIN")])
+def test_normalized_range_overlap(end, expected):
+    d = Dialogue(
+        dict(PAYMENT, clarification="기간은?", metrics=["claim_count"]),
+        dict(ACCEPT, metrics=["claim_count"]),
+    )
+    d.ask("청구 건수는?")
+    assert d.ask(f"2018-03 ~ {end}").status == expected
+    if expected == "ANSWER":
+        ir = d.engine.run.call_args.args[0]
+        assert (ir.period.start, ir.period.end, ir.metrics) == ("2018-03", end, ["claim_count"])
+    else:
+        d.engine.run.assert_not_called()
+
+
+def test_detector_from_pending_history_does_not_stop_new_question():
+    from query_service.ports import Decision
+
+    detector = Mock()
+    detector.check.side_effect = lambda q, t, history: (
+        Decision(True, message="이전 질문 확인") if history else Decision.passed()
+    )
+    d = Dialogue(PAYMENT, CLAIM, detector=detector)
+    d.ask(ORIGINAL)
+    assert d.ask("2019년 청구 건수는?").status == "ANSWER"
+    assert d.engine.run.call_args.args[0].metrics == ["claim_count"]
+
+
+def test_metric_change_survives_unclear_period():
+    d = Dialogue(
+        dict(PAYMENT, metrics=["claim_count"]),
+        dict(ACCEPT, metrics=["accident_count"], changed_conditions=["metrics"]),
+        dict(ACCEPT, metrics=["accident_count"]),
+    )
+    d.ask("2019년 청구 건수는?")
+    assert d.ask("사고 건수로 조회하고 기간은 최근 몇 년으로 할게요").status == "CLARIFY"
+    d.engine.run.assert_not_called()
+    assert d.ask("2018년").status == "ANSWER"
+    ir = d.engine.run.call_args.args[0]
+    assert (ir.metrics, ir.period.start) == (["accident_count"], "2018-01")
+
+
+@pytest.mark.parametrize("unconfirmed", ["accident_count", "claim_count"])
+def test_judge_metric_confusion_requires_new_evidence(unconfirmed):
+    judge = Mock()
+    judge.check.side_effect = [
+        JudgeDecision(
+            action="CLARIFY", message="어느 지표인가요?", error_types=("METRIC_CONFUSION",)
+        ),
+        PASS,
+    ]
+    d = Dialogue(
+        CLAIM,
+        dict(ACCEPT, metrics=[unconfirmed]),
+        dict(ACCEPT, metrics=["accident_count"]),
+        judge=judge,
+    )
+    assert d.ask("2018년 청구 건수는?").status == "CLARIFY"
+    assert d.ask("2019년").status == "CLARIFY"
+    d.engine.run.assert_not_called()
+    assert d.ask("사고 건수").status == "ANSWER"
+    ir = d.engine.run.call_args.args[0]
+    assert (ir.metrics, ir.period.start) == (["accident_count"], "2019-01")
+
+
+def test_topic_particle_count_survives_basis_clarification():
+    d = Dialogue(
+        dict(PAYMENT, metrics=["claim_count"]),
+        dict(ACCEPT, metrics=[], time_dimension="accident_month"),
+    )
+    d.ask("2019년 청구는 몇 건이야?")
+    assert d.ask("사고월 기준").status == "ANSWER"
+    ir = d.engine.run.call_args.args[0]
+    assert (ir.metrics, ir.period.start) == (["claim_count"], "2019-01")
+
+
+@pytest.mark.parametrize(
+    "reply,status",
+    [
+        ("2019년 청구 건수는?", "ANSWER"),
+        ("1번", "BLOCK"),
+        ("대상자 102의 청구 건수는?", "BLOCK"),
+    ],
+)
+def test_mismatched_old_target_only_blocks_continuation(reply, status):
+    d = Dialogue(CLAIM)
+    assert d.ask("102번 대상자가 가해자인가요?").status == "CLARIFY"
+    assert d.ask(reply).status == status
+    if status == "ANSWER":
+        ir, scope = d.engine.run.call_args.args
+        assert (ir.subject, ir.metrics, scope.allowed_join_sns) == ("101", ["claim_count"], {101})
+        assert d.requests[-1]["pending_clarification"] is None
+    else:
+        assert not d.requests
+        d.engine.run.assert_not_called()
+
+
+@pytest.mark.parametrize("action,status", [("continue", "BLOCK"), ("new_question", "ANSWER")])
+def test_free_reply_with_stale_target_classifies_without_old_text(action, status):
+    d = Dialogue(dict(CLAIM, pending_action=action), CLAIM)
+    d.ask("102번 대상자가 가해자인가요?")
+    assert d.ask("지난 질의와 별도로 청구 내역을 집계해 줘").status == status
+    assert "102" not in str(d.requests)
+    if status == "ANSWER":
+        assert d.engine.run.call_args.args[0].subject == "101"
+        assert d.requests[-1]["pending_clarification"] is None
+    else:
+        d.engine.run.assert_not_called()

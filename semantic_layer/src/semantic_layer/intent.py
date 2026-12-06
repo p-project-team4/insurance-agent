@@ -56,6 +56,7 @@ class IntentConditions(IntentSlots):
     """Checkpoint-only evidence requirement, outside the model output schema."""
 
     needs_metric_confirmation: bool = False
+    metric_evidence_start: int = Field(default=0, ge=0)
 
 
 class InterpretedIntent(IntentSlots):

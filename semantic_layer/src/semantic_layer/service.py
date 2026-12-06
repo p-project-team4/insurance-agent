@@ -9,7 +9,12 @@ from yaml.constructor import ConstructorError
 from yaml.nodes import MappingNode
 
 from .catalog_models import CATALOG_SECTIONS, LogicalCatalog
-from .clarification import PendingClarification, calendar_literal, short_reply
+from .clarification import (
+    ClarificationPrompt,
+    PendingClarification,
+    explicit_period,
+    short_reply,
+)
 from .intent import IntentConditions, IntentSlots, InterpretedIntent, MonthRange
 from .models import SemanticRequest, SemanticResult
 from .processing import normalize, validate_handlers
@@ -105,7 +110,7 @@ def _conditions(
             else None
         )
     if not request.pending_clarification:
-        literal = calendar_literal(request.question)
+        literal = explicit_period(request.question)
         inherits_period = (
             intent.time_expression and intent.time_expression.kind == "inherit"
         )
@@ -119,13 +124,18 @@ def _conditions(
                     fields[field] = getattr(defaults, field)
                     if field == "metrics":
                         fields["needs_metric_confirmation"] = True
+    if pending := request.pending_clarification:
+        fields["metric_evidence_start"] = pending.conditions.metric_evidence_start
+        fields["needs_metric_confirmation"] = (
+            pending.conditions.needs_metric_confirmation and not fields["metrics"]
+        )
     if request.pending_clarification or any(fields.values()):
         return IntentConditions(**fields)
     return None
 
 
 _PERIOD_HINT = re.compile(
-    r"년|개월|[0-9]월|기간|분기|최근|작년|올해|지난|[0-9]{4}-[0-9]{2}"
+    r"년|개월|[0-9]월|기간|분기|최근|작년|올해|이번\s*달|지난|[0-9]{4}-[0-9]{2}"
 )
 _CLEAR_PERIOD = re.compile(r"기간.{0,12}(?:빼|제외|다시 지정|새로 지정)")
 _EDIT_HINTS = {
@@ -142,7 +152,7 @@ _EDIT_HINTS = {
 _SLOT_TERMS = {
     "paid_amount_sum": r"지급액\s*합계|지급액의?\s*합",
     "accident_count": r"사고\s*(?:건수|몇\s*건)",
-    "claim_count": r"청구\s*(?:건수|몇\s*건)",
+    "claim_count": r"청구(?:는|가)?\s*(?:건수|몇\s*건)",
     "investigated_claim_count": r"지급조사.{0,12}청구\s*건수",
     "insured": r"피보험자",
     "victim": r"피해자",
@@ -168,7 +178,7 @@ def _standalone_metric_question(
         r"\s*(?:[은는]\s*[?？]|[을를]?\s*(?:조회해|알려)\s*(?:줘|주세요)[.?？]?)\s*",
         question,
     )
-    if not match or not calendar_literal(question):
+    if not match or not explicit_period(question):
         return False
     name = match["metric"].strip()
     for metric in catalog.metrics.values():
@@ -213,10 +223,13 @@ def _continue_intent(request, intent, kind):
     updates = {}
     for field, pattern in _EDIT_HINTS.items():
         known = getattr(prior, field)
-        if not known:
-            continue
         candidate = getattr(intent, field)
+        if not known:
+            if _names_slot(candidate, evidence):
+                updates[field] = candidate
+            continue
         if candidate != known and _names_slot(candidate, evidence):
+            updates[field] = candidate
             continue
         if candidate != known and (
             field in edits or (field == "metrics" and candidate)
@@ -227,6 +240,7 @@ def _continue_intent(request, intent, kind):
                 and re.search(r"없이|빼|제외|해제", evidence)
             )
             if removal:
+                updates[field] = candidate
                 continue
             return SemanticResult(
                 status="CLARIFY",
@@ -237,7 +251,7 @@ def _continue_intent(request, intent, kind):
         updates[field] = known
 
     old = prior.time_expression
-    literal = calendar_literal(evidence, old)
+    literal = explicit_period(evidence, old)
     if literal:
         updates["time_expression"] = literal
     elif _CLEAR_PERIOD.search(evidence):
@@ -248,19 +262,20 @@ def _continue_intent(request, intent, kind):
     ):
         # A period was mentioned, but resolving a conflicting range or relative
         # phrase requires more information than a change flag.
-        return _clarify_period(prior)
+        return _clarify_period(prior.model_copy(update=updates))
     elif old is not None:
         if (
             kind is None
             and intent.time_expression not in (None, old)
             and intent.time_expression.kind != "inherit"
         ):
-            return _clarify_period(prior)
+            return _clarify_period(prior.model_copy(update=updates))
         updates["time_expression"] = old
     elif intent.time_expression is not None and not _PERIOD_HINT.search(evidence):
-        return _clarify_period(prior)
+        return _clarify_period(prior.model_copy(update=updates))
     if prior.needs_metric_confirmation and not any(
-        _names_slot(intent.metrics, text) for text in user_evidence
+        _names_slot(updates.get("metrics", intent.metrics), text)
+        for text in user_evidence[prior.metric_evidence_start :]
     ):
         return SemanticResult(
             status="CLARIFY",
@@ -369,12 +384,35 @@ def resolve(
                 update={"question": selected, "pending_clarification": pending}
             )
     catalog_dir = catalog_dir.resolve()
+    held_target_stop = None
     if catalog_dir == INSURANCE_CATALOG:
         checked = check_request_target(request)
         if isinstance(checked, SemanticResult):
-            return checked
-        request = checked
-        pending = request.pending_clarification
+            kind, _ = short_reply(request.question, pending)
+            if not pending or kind or len(request.question.split()) == 1:
+                return checked
+            # Only a mismatch confined to the discarded context can be set aside.
+            current = check_request_target(
+                request.model_copy(update={"pending_clarification": None})
+            )
+            if isinstance(current, SemanticResult):
+                return current
+            held_target_stop = checked
+            pending = PendingClarification(
+                target_id=request.target_id,
+                original_question="",
+                prompt=ClarificationPrompt(message=""),
+            )
+            request = current.model_copy(
+                update={
+                    "pending_clarification": pending,
+                    "attempted_ir": None,
+                    "feedback": [],
+                }
+            )
+        else:
+            request = checked
+            pending = request.pending_clarification
 
     kind, reply = short_reply(request.question, pending)
     if kind == "cancel":
@@ -413,7 +451,7 @@ def resolve(
 
     if (
         pending
-        and pending.original_question
+        and (pending.original_question or held_target_stop)
         and kind is None
         and _standalone_metric_question(request.question, pending, catalog)
     ):
@@ -425,6 +463,8 @@ def resolve(
             context=pending.conditions if pending else None,
         )
     except ValidationError:
+        if held_target_stop:
+            return held_target_stop
         return SemanticResult(
             status="RETRY",
             reason="해석 출력 형식이 잘못되었습니다. 조건과 중단 상태를 다시 확인하세요.",
@@ -434,6 +474,8 @@ def resolve(
             status="BLOCK",
             reason=intent.reason or "조사 대상 변경은 허용되지 않습니다.",
         )
+    if held_target_stop and intent.pending_action != "new_question":
+        return held_target_stop
     if pending and intent.pending_action == "cancel":
         return SemanticResult(status="ABSTAIN", reason="조회 요청을 취소했습니다.")
     if pending and kind is None and intent.pending_action == "new_question":
@@ -501,7 +543,7 @@ def resolve(
             if pending
             else IntentConditions()
         )
-        literal = calendar_literal(request.question, saved.time_expression)
+        literal = explicit_period(request.question, saved.time_expression)
         if literal or pending:
             saved = saved.model_copy(
                 update={

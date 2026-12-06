@@ -12,6 +12,8 @@ from .intent import (
     IntentConditions,
     Model,
     MonthRange,
+    RecentMonths,
+    RelativePeriod,
     TimeExpression,
 )
 
@@ -143,15 +145,44 @@ _DATE = re.compile(
     r"(?<![0-9])([0-9]{4})(?:\s*년(?:\s*([0-9]{1,2})\s*월)?|[-.]([0-9]{2})(?![-.0-9]))"
 )
 _MONTH = re.compile(r"(?<![0-9])([0-9]{1,2})\s*월")
+# Consume one supported period expression; remaining temporal operands, offsets
+# or exclusions mean a date in it is not safe to use as the requested period.
 _PERIOD_DETAIL = re.compile(
-    r"부터|까지|이후|이전|이래|전후|상반기|하반기|분기|최근|작년|올해|지난|연초|연말|말고|제외|아닌|[~∼]|[0-9]\s*일|년\s*[초말]"
+    r"부터|까지|이후|이전|이래|전후|상반기|하반기|분기|최근|작년|올해|지난|이번\s*달|"
+    r"연초|연말|개월|(?:한|두|세|다음|지난|[0-9]+)\s*달|[~∼]|[0-9]\s*(?:년|월|일)"
+)
+_QUALIFIER = re.compile(
+    r"아니|아닌|아닙|아닐|말고|제외|빼|뺀|대신|또는|혹은|이거나|다음\s*(?:월|해)|"
+    r"(?:년|월|달|일)\s*(?:전|후|뒤|앞)(?![가-힣])|전년|전월|년\s*[초말]"
+)
+_RELATIVE_PERIOD = re.compile(
+    r"(?:최근|지난)\s*(?:(?P<count>[1-9][0-9]{0,3})\s*(?P<unit>개월|년)|(?P<half>반년))"
+    r"|올해|작년|이번\s*달"
 )
 
 
-def calendar_literal(
+def explicit_period(
     text: str, prior: TimeExpression | None = None
 ) -> TimeExpression | None:
-    """Read bounded calendar literals only. Leave qualifications and alternatives open."""
+    """Extract a single grounded period, never an anchor of a qualified expression."""
+    if _QUALIFIER.search(text):
+        return None
+
+    def qualified(before: int, after: int) -> bool:
+        remainder = text[:before] + " " + text[after:]
+        return bool(_DATE.search(remainder) or _PERIOD_DETAIL.search(remainder))
+
+    if relative := _RELATIVE_PERIOD.search(text):
+        if qualified(*relative.span()):
+            return None
+        if relative["count"]:
+            months = int(relative["count"]) * (12 if relative["unit"] == "년" else 1)
+            return RecentMonths(kind="recent_months", value=months)
+        if relative["half"]:
+            return RecentMonths(kind="recent_months", value=6)
+        kind = {"올해": "this_year", "작년": "last_year"}.get(relative[0], "this_month")
+        return RelativePeriod(kind=kind)
+
     matches = list(_DATE.finditer(text))
     if len(matches) == 2 and re.fullmatch(
         r"\s*(?:부터|~|∼)\s*", text[matches[0].end() : matches[1].start()]
@@ -163,14 +194,18 @@ def calendar_literal(
             if not int(year) or not 1 <= month <= 12:
                 return None
             bounds.append(f"{year}-{month:02}")
-        remainder = text[: matches[0].start()] + text[matches[1].end() :].removeprefix(
-            "까지"
-        )
-        if bounds[0] <= bounds[1] and not _PERIOD_DETAIL.search(remainder):
+        end = matches[1].end()
+        suffix = re.match(r"\s*까지", text[end:])
+        if suffix:
+            end += suffix.end()
+        if bounds[0] <= bounds[1] and not qualified(matches[0].start(), end):
             return MonthRange(kind="range", start=bounds[0], end=bounds[1])
-    if _PERIOD_DETAIL.search(text) or len(matches) > 1 or len(_MONTH.findall(text)) > 1:
+        return None
+    if len(matches) > 1:
         return None
     if matches:
+        if qualified(*matches[0].span()):
+            return None
         year, korean_month, iso_month = matches[0].groups()
         month = korean_month or iso_month
         if not int(year):
@@ -178,6 +213,8 @@ def calendar_literal(
         if not month:
             return CalendarYear(kind="year", year=int(year))
     elif isinstance(prior, CalendarYear) and (month_match := _MONTH.search(text)):
+        if qualified(*month_match.span()):
+            return None
         year, month = str(prior.year), month_match[1]
     else:
         return None

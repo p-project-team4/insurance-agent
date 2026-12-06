@@ -51,11 +51,11 @@ def build_graph(
         if state.get("fresh_question") and not any(
             state.get(k) for k in ("query_ir", "status", "failure")
         ):
-            return "interpret"
+            return "clarify"
         return route_after_check(after_interpret)(state)
 
     g.add_conditional_edges(
-        "interpret", after_interpretation, ["interpret", "respond", "retry", after_interpret]
+        "interpret", after_interpretation, ["clarify", "respond", "retry", after_interpret]
     )
     if "judge" in nodes:
         g.add_conditional_edges(
