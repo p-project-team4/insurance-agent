@@ -1,110 +1,326 @@
-# 자동차보험 조사 지원 UI (Streamlit)
+"""보험 조사 지원 시스템 UI (Streamlit).
 
-요청 대상자에 대해 자연어로 질문하면 조회 결과와 근거를 함께 보여 주는 조사 지원 화면입니다.
-백엔드가 없어도 mock 응답으로 돌아가고, API 주소를 주면 실제 백엔드(`backend/`)에 연결됩니다.
+실행: streamlit run app.py
+백엔드 연결: API_URL=http://localhost:8000/query streamlit run app.py
+"""
 
-## 실행
+import json
+from datetime import datetime
 
-Python 3.10 이상이 필요합니다(`str | None` 같은 타입 표기 사용). Streamlit은 1.50 이상을 씁니다.
+import pandas as pd
+import streamlit as st
 
-```bash
-cd frontend
-pip install -r requirements.txt
-streamlit run app.py                                          # mock 응답
-API_URL=http://localhost:8000/query streamlit run app.py     # 백엔드 연결
-```
+from client import API_URL, QUESTION_MAX_LEN, ask, new_session_id
+from mock_data import example_questions, is_valid_target
+from reason_codes import reason_label
+from semantic import engine_rules
+from views import link_rows, result_views, timeline_events, timeline_legend
+from workbench import render_history, render_pipeline, render_query_basis, render_request_bar
+from ui_extras import (clear_report, init_report_state, render_add_to_report,
+                       render_next_questions, render_report_panel)
 
-백엔드 실행 방법은 `backend/README.md`를 봅니다. Windows PowerShell에서는 `$env:API_URL="http://localhost:8000/query"; streamlit run app.py`로 실행합니다.
+st.set_page_config(page_title="보험 조사 지원", page_icon="🔎", layout="wide")
 
-## 테스트
+# 시연용 요청 대상자 (모의DB에 있는 숫자 가명 차주번호 join_sn). README "시연용 요청 대상자" 참고.
+DEMO_TARGET = "9000101"
 
-```bash
-cd frontend
-pip install pytest
-pytest tests
-```
-
-다음 질문 추천, 회신 보고서, 사유 코드, 백엔드 오류 처리를 확인합니다.
-
-## 파일
-
-| 파일 | 역할 |
-| --- | --- |
-| `app.py` | 화면 (질문 입력, 대화, 결과 표, 근거 패널) |
-| `client.py` | 백엔드 호출. 화면은 `ask()`만 부름. 응답 형식이 바뀌면 `normalize()`만 수정. 422·500·연결 실패·타임아웃(60초)을 나눠 안내 |
-| `mock_data.py` | 가짜 응답과 예시 질문. 평가셋 S1~S6 원문 39문항이 모두 응답됨(처리 상태는 평가셋의 기대 처리와 같음). 숫자·날짜·SQL 이름은 전부 지어낸 값 |
-| `next_questions.py` | 다음 질문 추천. 평가셋 원문 순서로 다음 턴 질문을 고름 (LLM 호출 없음) |
-| `report.py` | 회신 보고서 초안(마크다운) 생성 |
-| `ui_extras.py` | 다음 질문 버튼, "보고서에 추가" 버튼, 회신 보고서 패널 |
-| `semantic.py` | 조회 근거: `evidence.semantic`(해석 규칙·기간 해석 기준)과 Query IR을 한국어로 정리. 이름 기준은 `semantic_layer/.../insurance_catalog/*.yaml` |
-| `workbench.py` | 워크벤치 화면 조각: 요청 건 바, 처리 과정, 해석 결과, 조회 이력 |
-| `views.py` | 결과 탭(표 / 타임라인 / 연결 표) 판단과 표시 값 (쉼표, 월 표시) |
-| `reason_codes.py` | 사유 코드(`reason_code`) 한국어 설명. 기준은 `docs/status-criteria.md` |
-| `tests/` | pytest 테스트 |
-
-## 화면 기능
-
-화면은 "조사 워크벤치" 구성입니다: 위쪽 **요청 건 바**, 가운데 **질의·결과**, 오른쪽 **근거 / 회신 보고서 / 조회 이력** 탭. 모든 값은 이미 받은 응답과 대화 기록에서 만들며, 백엔드 추가 호출이나 LLM 호출은 없습니다.
-
-- **요청 건 바:** 요청 번호(직접 입력, 회신 보고서에 들어감), 요청 대상자, 조사 상태(대기 / 조사 중 / 회신 준비), 질문 수, 마지막 처리, 차단·보류 수, 보고서 항목 수. 사고·청구 건수 같은 조회 값은 넣지 않습니다.
-- **처리 과정 (근거 탭):** 요청 이해 → 데이터 조회 → 답변 검증 중 어디까지 통과했고 어디서 재질문·차단·보류됐는지 표시합니다. 처리 상태와 사유 코드로 판단합니다.
-- **조회 근거 (근거 탭):** 시맨틱 레이어가 보낸 해석 근거를 먼저 보여 주고, 규칙 id는 "상세 규칙 ID 보기"로 펼칩니다.
-  - 해석된 조회 조건: 조사 대상, 조회 지표, 조회 기간, 기간 기준(기간에 쓴 날짜), 묶는 기준(`group_by`와 `dimensions`를 합침), 기간 해석(`evidence.semantic.time_basis`, 예: 데이터 기준월 기준)
-  - 해석 규칙: 해석 시 참고한 업무 규칙(`semantic_rules`, 준수 여부를 검증한 결과는 아님), 기본 적용 조건(`default_rules`), 해석 제약 조건 통과(`constraint_rules`)
-  - 아래 "적용한 기준"에는 `applied_rules` 중 위에서 보여 준 규칙 id를 빼고 문장만 표시 (보고서도 같음)
-  - 규칙·지표 이름은 시맨틱 카탈로그 기준이며, 표에 없는 id는 id 그대로 보여 줍니다.
-  - semantic이 없으면 해석 규칙·상세 규칙 ID·기간 해석은 숨기고, Query IR이 있으면 조회 조건은 그대로 표시합니다.
-- **조회 이력 탭:** 시각, 처리 상태, 질문, 사유, 요청 ID. "근거"를 누르면 근거 탭에 그 답변이 보입니다.
-
-- **처리 상태:** ANSWER는 답변과 결과 표, CLARIFY는 선택지 버튼, BLOCK은 차단 안내(결과 표 없음), ABSTAIN은 보류 안내를 보여 줍니다. BLOCK·ABSTAIN·CLARIFY에는 사유 코드를 한국어로 함께 표시합니다.
-- **결과 탭:** 표는 항상 보여 줍니다. `evidence.query_ir`의 `group_by`·`dimensions`에 월 차원(id가 `_month`로 끝남)이 있고 서로 다른 달이 2개 이상이면 **타임라인** 탭을, 표에 가명 ID 열과 역할 열이 함께 있으면 **연결 표** 탭을 추가합니다. 백엔드에 새 필드를 요구하지 않고 응답에 있는 값만 씁니다. 숫자 열은 천 단위 쉼표로 표시합니다.
-- **근거 패널:** 적용 기준, 조회 범위, 집계 행 수, 검증 결과, 사유, 요청 ID, SQL·Query IR(접기)을 보여 줍니다. 결과가 0건이면 "데이터 범위 밖"과 "조건에 맞는 데이터 없음"을 구분합니다.
-- **다음 질문 추천:** 마지막 답변 아래에 같은 시나리오의 다음 질문을 최대 2개 버튼으로 띄웁니다. 재질문 선택지를 고른 뒤에도 흐름을 이어 가고, 이미 한 질문은 다시 추천하지 않습니다. CLARIFY일 때는 선택지가 우선이라 띄우지 않습니다.
-- **회신 보고서 초안:** 답변 아래 "보고서에 추가"로 담은 응답을 확인된 사항 / 제공하지 않은 항목 / 유의사항으로 정리하고 `.md`로 내려받습니다. 차단(BLOCK)된 질문은 식별정보가 들어 있을 수 있어 원문 대신 사유만 넣고, SQL은 넣지 않습니다. 새 조사를 시작하거나 대상자를 바꾸면 비워집니다.
-
-## 백엔드 응답 형식
-
-요청: `POST /query`
-
-```json
-{ "session_id": "a1b2c3d4", "question": "그래서 총 얼마 받은 거야", "target": "9000101" }
-```
-
-응답:
-
-```json
-{
-  "request_id": "요청 ID",
-  "status": "ANSWER | CLARIFY | BLOCK | ABSTAIN",
-  "reason_code": "BLOCK_PII 등 (ANSWER면 null)",
-  "answer": "답변 문장",
-  "message": "재질문·차단·보류 이유 (없으면 null)",
-  "clarify_options": ["선택지1", "선택지2"],
-  "table": { "columns": ["..."], "rows": [["..."]] },
-  "evidence": {
-    "semantic": { "semantic_rules": [], "default_rules": [], "constraint_rules": [], "time_basis": "data_reference_month=2020-06" },
-    "applied_rules": ["적용한 기준"],
-    "scope": { "요청 대상자": "9000101", "기간": "2024.01~2024.12" },
-    "row_count": 3,
-    "empty_reason": "NO_DATA_IN_RANGE | NO_MATCH | null",
-    "validation": [{ "check": "검증 항목", "result": "통과" }],
-    "sql": "실행한 SQL",
-    "query_ir": {}
-  }
+STATUS_STYLE = {
+    "ANSWER": ("답변", "green"),
+    "CLARIFY": ("재질문", "orange"),
+    "BLOCK": ("차단", "red"),
+    "ABSTAIN": ("보류", "gray"),
+    "ERROR": ("오류", "red"),
 }
-```
+EMPTY_REASON = {
+    "NO_DATA_IN_RANGE": "조회 기간이 데이터 범위 밖이라 결과가 없습니다. '없음'으로 해석하면 안 됩니다.",
+    "NO_MATCH": "조건에 맞는 데이터가 없습니다.",
+}
 
-- 형식의 기준은 `backend/README.md`와 `backend/src/query_service/contracts.py`입니다.
-- 결과 표 값 형식: 컬럼명은 한국어(금액 단위는 컬럼명에, 예: `지급액(천원)`), 날짜는 `"YYYYMM"` 글자, 금액·건수는 정수, 빈 값은 `null`.
-- `session_id`로 앞 질문의 맥락을 이어갑니다 ("그래서 총 얼마 받은 거야" 같은 후속 질문).
-- CLARIFY 선택지를 누르면 그 문장을 새 질문으로 다시 보냅니다.
-- 질문은 1~500자입니다. 입력창도 500자로 제한합니다.
 
-## 주의
+# ---------------- 상태 ----------------
+def reset():
+    st.session_state.session_id = new_session_id()
+    st.session_state.messages = []  # {"role": "user"/"assistant", "text" or "resp"}
+    st.session_state.selected = None  # 근거 패널에 보여줄 응답 번호
+    st.session_state.pending = None  # 버튼으로 들어온 질문
+    clear_report()  # 회신 보고서 초안도 새 조사와 함께 비움
+    st.session_state.pop("request_no", None)  # 요청 번호도 새 조사와 함께 비움
 
-- mock 데이터의 값과 SQL 이름은 모두 예시용입니다. 실제 DB 값이나 매뉴얼 내용으로 바꾼 파일은 레포에 올리지 마세요.
-- 사이드바는 기본으로 시연용 대표 질문만 보여줍니다. "평가셋 전체 39문항 보기 (개발용)"를 켜면 원문 39문항이 나옵니다. 평가셋 전체(183문항)는 팀 시트에서 관리합니다.
-- 사이드바에서 요청 대상자를 바꾸면 새 조사로 시작합니다. 대화·근거·세션 ID·회신 보고서가 초기화되고, 예시 질문과 mock 답변의 대상자도 함께 바뀝니다.
-- 요청 대상자 ID는 영문·숫자·한글·`-`·`_` 1~20자만 받습니다. 형식이 틀리면 질문 입력이 막힙니다.
-- 실제 엔진(API 연결)은 대상자를 숫자 가명 차주번호(`join_sn`)로만 조회합니다. API 연결 상태에서 숫자가 아닌 값을 넣으면 사이드바에 안내가 나옵니다.
-- **시연용 요청 대상자: `9000101`** (평가용 DB(#53) 사례 1번, 평가 질문 10개가 이 대상자를 씁니다). 사이드바 기본값이며 `app.py`의 `DEMO_TARGET`에서 바꿉니다. 다른 모의DB로 시연하면 그 DB에 있는 번호로 바꿔야 합니다. mock 데이터의 `"A"`는 이 값으로 자동 치환되는 자리표시자라 따로 바꾸지 않습니다.
+
+if "session_id" not in st.session_state:
+    reset()
+init_report_state()
+
+
+def on_target_change():
+    """요청 대상자가 바뀌면 새 조사로 본다: 대화, 근거, 세션 ID를 모두 새로 만든다."""
+    reset()
+
+
+def pick_question(question: str):
+    """버튼(다음 질문 추천)으로 고른 질문을 다음 실행에서 보낸다. 예시 질문 버튼과 같은 방식."""
+    st.session_state.pending = question
+
+
+def asked_until(idx: int) -> list[str]:
+    """idx번 메시지까지 사용자가 한 질문 목록 (오래된 순)."""
+    return [m["text"] for m in st.session_state.messages[: idx + 1] if m["role"] == "user"]
+
+
+def select_answer(idx: int):
+    """조회 이력에서 고른 답변을 근거 탭에 보여준다."""
+    st.session_state.selected = idx
+
+
+def send(question: str):
+    st.session_state.messages.append({"role": "user", "text": question})
+    with st.spinner("조회 중..."):
+        resp = ask(st.session_state.session_id, question, st.session_state.target.strip())
+    st.session_state.messages.append({"role": "assistant", "resp": resp, "at": datetime.now().strftime("%H:%M:%S")})
+    st.session_state.selected = len(st.session_state.messages) - 1
+
+
+# ---------------- 사이드바 ----------------
+with st.sidebar:
+    st.header("조사 설정")
+    st.text_input("요청 대상자 (가명 ID)", value=DEMO_TARGET, key="target", on_change=on_target_change,
+                  help="영문·숫자·한글·-·_ 1~20자. 바꾸면 새 조사로 시작합니다.")
+    target_ok = is_valid_target(st.session_state.target)
+    if not target_ok:
+        st.error("대상자 ID는 영문·숫자·한글·-·_ 1~20자로 입력하세요.")
+    elif API_URL and not st.session_state.target.strip().isdigit():
+        st.warning("실제 엔진은 숫자 가명 ID(가명 차주번호)만 조회할 수 있습니다.")
+    if st.button("새 조사 시작", width="stretch"):
+        reset()
+        st.rerun()
+    st.caption(f"세션: `{st.session_state.session_id}`")
+    st.caption("모드: " + (f"API 연결 (`{API_URL}`)" if API_URL else "mock 응답 (예시 값)"))
+
+    st.divider()
+    show_all = st.toggle("평가셋 전체 39문항 보기 (개발용)", key="show_all")
+    st.subheader("평가셋 전체 질문" if show_all else "자주 쓰는 조회")
+    for group, questions in example_questions(st.session_state.target, show_all).items():
+        with st.expander(group):
+            for i, q in enumerate(questions):
+                if st.button(q, key=f"ex_{int(show_all)}_{group}_{i}", width="stretch", disabled=not target_ok):
+                    st.session_state.pending = q
+
+
+# ---------------- 화면 그리기 ----------------
+def status_badge(status: str) -> str:
+    label, color = STATUS_STYLE[status]
+    return f":{color}-background[**{label}** {status}]"
+
+
+def unique_columns(columns: list) -> list:
+    """백엔드가 같은 이름의 컬럼을 보내도 표가 깨지지 않게 '이름 (2)'처럼 바꾼다.
+
+    처음 나온 이름은 그대로 두고, 겹치는 컬럼만 원래 컬럼 이름이나
+    이미 붙인 이름과 겹치지 않는 번호를 붙인다.
+    """
+    names = [str(c) for c in columns]
+    used = set(names)  # 원래 이름은 모두 예약해서, 새로 붙인 이름과 겹치지 않게 함
+    seen, out = set(), []
+    for name in names:
+        if name not in seen:
+            seen.add(name)
+            out.append(name)
+            continue
+        n = 2
+        while f"{name} ({n})" in used:
+            n += 1
+        new_name = f"{name} ({n})"
+        used.add(new_name)
+        out.append(new_name)
+    return out
+
+
+def fix_mixed_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """한 열에 글자와 숫자가 섞여 있으면 그 열만 글자로 바꾼다.
+
+    섞인 열은 표 변환(Arrow)에 실패해 터미널에 경고가 계속 찍힌다. 숫자만 있는 열은 그대로 둬서 정렬이 된다.
+    """
+    for col in df.columns:
+        if df[col].dtype == object:
+            kinds = {type(v) for v in df[col] if v is not None}
+            if len(kinds) > 1:
+                df[col] = df[col].map(lambda v: "" if v is None else str(v))
+    return df
+
+
+def render_table(table: dict | None):
+    if not table or not table.get("rows"):
+        return
+    try:
+        df = pd.DataFrame(table["rows"], columns=unique_columns(table["columns"]))
+        df = fix_mixed_columns(df)
+    except Exception as e:  # 예상 못 한 표 형식이어도 대화 전체가 멈추지 않게
+        st.warning(f"결과 표를 그리지 못했습니다: {e}")
+        return
+    # 금액·건수 같은 숫자 열은 천 단위 쉼표 (오른쪽 정렬은 기본). "YYYYMM" 같은 글자 열은 그대로
+    number_cols = {
+        c: st.column_config.NumberColumn(format="localized")
+        for c in df.columns
+        if pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c])
+    }
+    st.dataframe(df, hide_index=True, width="stretch", column_config=number_cols)
+
+
+def render_timeline(table: dict):
+    """달 순서로 점을 찍는다. 한 줄에 4개씩, 열 이름은 위에 한 번만."""
+    events = timeline_events(table)
+    st.caption(timeline_legend(table))
+    per_row = min(4, max(1, len(events)))
+    for start in range(0, len(events), per_row):
+        for col, ev in zip(st.columns(per_row), events[start:start + per_row]):
+            with col:
+                st.markdown(f"**● {ev['month']}**")
+                st.write(ev["text"])
+
+
+def render_links(table: dict):
+    """연루자(가명 ID)마다 카드 하나. 가명 ID와 역할만 보여준다."""
+    for card in link_rows(table):
+        with st.container(border=True):
+            st.markdown(f"**{card['title']}**")
+            st.caption("  ·  ".join(f"{k}: {v}" for k, v in card["items"]))
+
+
+def render_results(resp: dict):
+    """결과 탭: 표는 항상, 타임라인·연결 표는 결과가 맞을 때만 (views.py 기준)."""
+    views = result_views(resp)
+    if not views:
+        return
+    if len(views) == 1:
+        render_table(resp["table"])
+        return
+    for tab, name in zip(st.tabs(views), views):
+        with tab:
+            if name == "표":
+                render_table(resp["table"])
+            elif name == "타임라인":
+                render_timeline(resp["table"])
+            else:
+                render_links(resp["table"])
+
+
+def render_assistant(idx: int, resp: dict, is_last: bool):
+    status = resp["status"]
+    st.markdown(status_badge(status))
+
+    reason = reason_label(resp.get("reason_code"))
+    if status == "BLOCK":
+        st.error(resp["message"] or "허용되지 않는 요청입니다.")
+        if reason:
+            st.caption(f"사유: {reason}")
+        return  # 차단이면 결과를 절대 보여주지 않는다
+    if status == "ERROR":
+        st.error(resp["message"])
+        return
+    if resp["message"]:
+        (st.warning if status == "CLARIFY" else st.info)(resp["message"])
+    if reason:
+        st.caption(f"사유: {reason}")
+    if resp["answer"]:
+        st.write(resp["answer"])
+    render_results(resp)
+
+    if status == "CLARIFY" and is_last:
+        cols = st.columns(len(resp["clarify_options"]) or 1)
+        for j, (col, opt) in enumerate(zip(cols, resp["clarify_options"])):
+            if col.button(opt, key=f"opt_{idx}_{j}"):
+                st.session_state.pending = opt
+
+    if resp["evidence"]["applied_rules"] and st.session_state.selected != idx:
+        if st.button("근거 보기", key=f"ev_{idx}"):
+            st.session_state.selected = idx
+            st.rerun()
+
+
+def render_evidence(resp: dict):
+    ev = resp["evidence"]
+    st.markdown(status_badge(resp["status"]))
+    render_pipeline(resp)
+    render_query_basis(resp)
+
+    rules = engine_rules(resp)  # 해석 규칙에서 보여준 시맨틱 규칙 id는 중복 표시하지 않음
+    if rules:
+        st.markdown("**적용한 기준**")
+        for rule in rules:
+            st.markdown(f"- {rule}")
+    if ev["scope"]:
+        st.markdown("**조회 범위**")
+        for k, v in ev["scope"].items():
+            st.markdown(f"- {k}: {v}")
+    if ev["row_count"] is not None:
+        st.metric("집계에 쓴 행 수", ev["row_count"])
+    if ev["row_count"] == 0 and ev["empty_reason"]:
+        st.warning(EMPTY_REASON.get(ev["empty_reason"], ev["empty_reason"]))
+    if ev["validation"]:
+        st.markdown("**검증 결과**")
+        for v in ev["validation"]:
+            icon = "✅" if v["result"] == "통과" else "⚠️"
+            st.markdown(f"{icon} {v['check']} — {v['result']}")
+    if resp.get("reason_code"):
+        st.caption(f"사유: {reason_label(resp['reason_code'])}")
+    if resp.get("request_id"):
+        st.caption(f"요청 ID: `{resp['request_id']}`")
+    if ev["sql"]:
+        with st.expander("실행한 SQL"):
+            st.code(ev["sql"], language="sql")
+    if ev["query_ir"]:
+        with st.expander("Query IR"):
+            st.code(json.dumps(ev["query_ir"], ensure_ascii=False, indent=2), language="json")
+
+
+# ---------------- 본문 ----------------
+top_bar = st.container()  # 요청 건 바: 질문 처리 후 채움
+chat_col, ev_col = st.columns([3, 2], gap="large")
+
+question = st.chat_input("질문을 입력하세요 (예: A 최근 사고 몇 건이야?)", disabled=not target_ok,
+                         max_chars=QUESTION_MAX_LEN)
+if st.session_state.pending:
+    question, st.session_state.pending = st.session_state.pending, None
+if question:
+    send(question)
+
+with top_bar:
+    render_request_bar(st.session_state.target, st.session_state.messages,
+                       len(st.session_state.get("report_items", [])), is_mock=not API_URL)
+
+
+with chat_col:
+    box = st.container(height=620)  # 대화는 이 안에서 스크롤, 근거 패널은 그대로 보이게
+    msgs = st.session_state.messages
+    if not msgs:
+        box.write("왼쪽에서 예시 질문을 누르거나 아래 입력창에 질문하세요.")
+    for i, m in enumerate(msgs):
+        with box.chat_message(m["role"]):
+            if m["role"] == "user":
+                st.write(m["text"])
+            else:
+                is_last = i == len(msgs) - 1
+                render_assistant(i, m["resp"], is_last=is_last)
+                asked = asked_until(i)
+                render_add_to_report(asked, m["resp"], st.session_state.target, key=str(i))
+                if is_last:
+                    render_next_questions(asked, m["resp"], st.session_state.target,
+                                          on_pick=pick_question, key=str(i), disabled=not target_ok)
+
+with ev_col:
+    n_report = len(st.session_state.get("report_items", []))
+    tab_ev, tab_report, tab_log = st.tabs(["근거", f"회신 보고서 ({n_report})", "조회 이력"])
+    with tab_ev:
+        sel = st.session_state.selected
+        if sel is None:
+            st.caption("답변을 받으면 여기에 처리 과정, 해석 결과, 적용 기준, 조회 범위, 검증 결과가 표시됩니다.")
+        else:
+            render_evidence(st.session_state.messages[sel]["resp"])
+    with tab_report:
+        render_report_panel(st.session_state.target, st.session_state.session_id)
+    with tab_log:
+        render_history(st.session_state.messages, on_select=select_answer)
+
+# 버튼(예시 질문, 재질문 선택지)으로 들어온 질문은 다음 실행에서 처리
+if st.session_state.pending:
+    st.rerun()
