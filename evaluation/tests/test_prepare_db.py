@@ -49,6 +49,20 @@ def test_decide(state: str, replace: bool, action: str) -> None:
     assert decide(state, replace) == action
 
 
+def test_replace_stops_on_large_data_unless_allowed() -> None:
+    """--replace는 평가 전용 DB에서만 쓴다. 큰 데이터는 실제 데이터일 수 있어서 한 번 더 막는다."""
+    limit = prepare_db.REPLACE_ROW_LIMIT
+    assert decide("other", True, rows=limit) == "replace"
+    assert decide("other", True, rows=limit + 1) == "refuse_large"
+    assert decide("other", True, rows=limit + 1, allow_large=True) == "replace"
+    assert (
+        decide("other", False, rows=limit + 1, allow_large=True) == "refuse"
+    )  # --replace 없이는 안 지운다
+    assert (
+        decide("scenario", True, rows=limit + 1) == "replace"
+    )  # 사례 데이터를 다시 넣는 것은 허용
+
+
 @pytest.mark.db
 def test_a_changed_value_makes_the_content_differ(tmp_path) -> None:
     """평가용 DB에서 값 하나를 바꾸면 내용이 다르다고 본다. 바꾼 값은 저장하지 않고 되돌린다."""

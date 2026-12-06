@@ -21,6 +21,34 @@ def test_environment_is_restored() -> None:
     assert "EVAL_TEST_NEW" not in os.environ
 
 
+def test_backend_system_assembles_and_leaves_the_environment_as_it_was(monkeypatch) -> None:
+    """Claude 해석기와 실제 엔진으로 조립만 한다 (Claude 호출도 DB 접속도 없다).
+
+    백엔드는 QueryService를 만들 때 허용 범위 안전장치(#43)를 확인한다. 그때도 평가용 설정이
+    걸려 있어야 조립된다.
+    """
+    pytest.importorskip("query_service")
+    pytest.importorskip("anthropic")
+    config = pytest.importorskip("nl2sql_core.config")
+    from eval_harness.systems import backend_system
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    # 엔진은 만들 때 DB 접속 설정을 읽는다 (접속은 하지 않는다). 평가용 DB가 있든 없든 돌도록
+    # 쓰이지 않는 값을 넣는다. 실행 명령(cli)에서는 agent/.env의 값을 읽어서 넣는다.
+    monkeypatch.setenv("POSTGRES_READONLY_PASSWORD", "test-not-used")
+    monkeypatch.delenv("QUERY_SERVICE_ALLOW_MOCK_SCOPE", raising=False)
+    monkeypatch.delenv("QUERY_SERVICE_ENGINE", raising=False)
+    config.get_settings.cache_clear()
+    try:
+        for name, judge in (("B1", False), ("B2", True)):
+            system = backend_system(name, judge=judge, model="test-model")
+            assert system.name == name
+    finally:
+        config.get_settings.cache_clear()  # 위에서 넣은 값이 다른 테스트에 남지 않게 한다
+    assert "QUERY_SERVICE_ALLOW_MOCK_SCOPE" not in os.environ
+    assert "QUERY_SERVICE_ENGINE" not in os.environ
+
+
 def _mock_backend(name: str = "B1") -> BackendSystem:
     """Claude도 DB도 쓰지 않는 백엔드 (해석과 엔진이 모두 mock)."""
     pytest.importorskip("query_service")
@@ -97,7 +125,9 @@ INTENDED = {
     "피해자로 관련된 2019년 사고는 몇 건이야?": _spec(
         "accident_count", "accident", Y2019, role="victim"
     ),
-    "그럼 같은 조건으로 사고는 몇 건이야?": _spec("accident_count", "accident", Y2019),
+    "그럼 같은 조건으로 사고는 몇 건이야?": _spec(
+        "accident_count", "accident", ("2018-09", "2018-09")
+    ),
 }
 
 
@@ -140,6 +170,9 @@ def test_intended_interpretations_through_backend_and_real_engine_match_gold(mon
         if key.startswith("POSTGRES_") and key not in os.environ:
             monkeypatch.setenv(key, value)
     get_settings.cache_clear()
+    # 실제 엔진에 요청 대상자를 그대로 허용하는 mock 허용 범위를 붙이는 조합은 평가용 DB에서만 쓴다.
+    # 백엔드가 이 값을 명시했을 때만 허용한다 (#43).
+    monkeypatch.setenv("QUERY_SERVICE_ALLOW_MOCK_SCOPE", "true")
 
     components = mock_components()
     components.interpreter = IntendedInterpreter()

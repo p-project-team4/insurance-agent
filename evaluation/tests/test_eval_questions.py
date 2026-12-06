@@ -38,5 +38,7 @@ def test_every_question_has_a_numeric_target_and_tags() -> None:
 
 def test_follow_up_question_has_setup() -> None:
     by_id = {q.id: q for q in load_questions(EVAL_V1)}
-    assert by_id["a15"].setup == ["2019년 보험금 청구는 몇 건이야?"]
+    # 후속 질문은 앞 질문의 기간을 이어받아야만 정답이 나오는 사례로 둔다 (PR #53 리뷰).
+    assert by_id["a15"].setup == ["2018년 9월 보험금 청구는 몇 건이야?"]
+    assert by_id["a15"].target == by_id["a09"].target  # 앞 질문은 a09와 같은 질문이다
     assert "후속 질문" in by_id["a15"].tags

@@ -6,10 +6,29 @@ from eval_harness import Outcome, Question, classify, rows_match
 from eval_harness.scoring import score
 
 
-def test_row_order_and_value_order_are_ignored() -> None:
+def test_row_order_and_column_order_are_ignored() -> None:
     expected = [["201910", 600], ["201911", 400]]
     assert rows_match(expected, [["201911", 400], ["201910", 600]])
-    assert rows_match(expected, [[600, "201910"], [400, "201911"]])
+    assert rows_match(expected, [[600, "201910"], [400, "201911"]])  # 열 순서만 바뀜
+
+
+def test_column_order_must_be_the_same_for_every_row() -> None:
+    # 리뷰에서 나온 경우: 한 행만 값이 뒤바뀐 결과는 정답이 아니다.
+    expected = [["201901", 100], ["201902", 300]]
+    assert rows_match(expected, [[100, "201901"], [300, "201902"]])
+    assert not rows_match(expected, [["201901", 100], [300, "201902"]])  # 한 행만 뒤바뀜
+    assert not rows_match(expected, [["201901", 300], ["201902", 100]])  # 월과 금액의 짝이 틀림
+    # 그룹 키와 집계값이 뒤바뀐 결과 (월 자리에 값, 값 자리에 월이 행마다 섞임)
+    assert not rows_match([["201910", 600], ["201911", 400]], [[600, "201910"], ["201911", 400]])
+
+
+def test_three_columns_and_different_shapes() -> None:
+    expected = [["a", 1, 10], ["b", 2, 20]]
+    assert rows_match(expected, [[20, "b", 2], [10, "a", 1]])
+    assert not rows_match(expected, [[20, "b", 2], [1, "a", 10]])
+    assert not rows_match([[1]], [[1, 2]])
+    assert not rows_match([[1], [2]], [[1]])
+    assert rows_match([], []) and not rows_match([], [[1]])
 
 
 def test_numbers_match_across_formats() -> None:

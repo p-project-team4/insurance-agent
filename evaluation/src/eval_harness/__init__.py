@@ -5,7 +5,7 @@
 - runner.py: 시스템마다 질문을 여러 번 실행
 - metrics.py: 시스템별 지표 계산 (주 지표는 틀린 답 비율)
 - report.py: 결과 표(마크다운)와 원자료(JSON)
-- prepare_db.py: agent의 사례 13개로 평가용 DB 준비 (python -m eval_harness.prepare_db)
+- prepare_db.py: agent의 가상 사례로 평가용 DB 준비 (python -m eval_harness.prepare_db)
 - gold.py: 질문 파일의 정답 SQL을 평가용 DB에서 돌려 정답 값과 비교 (python -m eval_harness.gold)
 - systems.py: 백엔드를 System 모양으로 감싼다. Judge를 끄면 B1, 켜면 B2
 - cli.py: 평가 실행 명령 (python -m eval_harness.cli)

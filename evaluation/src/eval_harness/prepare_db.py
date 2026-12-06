@@ -1,4 +1,4 @@
-"""평가용 DB 준비: agent/tests/scenarios.py의 사례 13개로 작은 DB를 만든다.
+"""평가용 DB 준비: agent/tests/scenarios.py의 가상 사례로 작은 DB를 만든다.
 
 실행 (evaluation/ 에서, agent의 DB가 켜져 있어야 한다):
 
@@ -16,6 +16,9 @@
 DB에 든 데이터가 사례 데이터와 다르면 아무것도 바꾸지 않고 멈춘다. 행 수와 대상자 번호
 범위가 같아도 값이 하나라도 다르면 다른 데이터로 본다. --replace를 주면 기존 데이터를 지우고
 사례 데이터로 바꾼다. scenarios.py와 agent의 코드는 불러다 쓰기만 하고 고치지 않는다.
+
+--replace는 평가 전용 DB에서만 쓴다. 기존 데이터가 REPLACE_ROW_LIMIT 행을 넘으면 실제 데이터일
+수 있다고 보고 멈춘다 (--allow-large를 같이 줘야 바꾼다).
 """
 
 from __future__ import annotations
@@ -39,7 +42,9 @@ SCENARIO_JOIN_SN = (9_000_000, 9_002_000)
 _COPY_OPTIONS = "(FORMAT csv, HEADER true, DELIMITER ',', NULL '', ENCODING 'UTF8')"
 
 State = Literal["empty", "scenario", "other"]
-Action = Literal["load", "skip", "replace", "refuse"]
+Action = Literal["load", "skip", "replace", "refuse", "refuse_large"]
+# 사례 데이터는 수백 행이다. 이보다 많은 데이터는 평가용이 아니라 실제 데이터일 수 있다.
+REPLACE_ROW_LIMIT = 10_000
 
 
 def data_state(
@@ -87,12 +92,15 @@ def content_matches(conn: Any, tables: Sequence[Any], processed: Path) -> bool:
     return True
 
 
-def decide(state: State, replace: bool) -> Action:
+def decide(state: State, replace: bool, *, rows: int = 0, allow_large: bool = False) -> Action:
+    """무엇을 할지 정한다. rows는 DB에 지금 들어 있는 행 수다."""
     if state == "empty":
         return "load"
-    if replace:
-        return "replace"
-    return "skip" if state == "scenario" else "refuse"
+    if not replace:
+        return "skip" if state == "scenario" else "refuse"
+    if state == "other" and rows > REPLACE_ROW_LIMIT and not allow_large:
+        return "refuse_large"  # --replace를 줬어도 큰 데이터는 한 번 더 확인받는다
+    return "replace"
 
 
 def _load_scenarios():
@@ -117,12 +125,18 @@ def _csv_rows(path: Path) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m eval_harness.prepare_db",
-        description="agent/tests/scenarios.py의 사례 13개로 평가용 DB를 만듭니다.",
+        description="agent/tests/scenarios.py의 가상 사례로 평가용 DB를 만듭니다.",
     )
     parser.add_argument(
         "--replace",
         action="store_true",
-        help="DB에 다른 데이터가 있어도 지우고 사례 데이터로 바꾼다 (기존 데이터는 사라진다)",
+        help="DB에 다른 데이터가 있어도 지우고 사례 데이터로 바꾼다 (기존 데이터는 사라진다). "
+        "평가 전용 DB에서만 쓴다",
+    )
+    parser.add_argument(
+        "--allow-large",
+        action="store_true",
+        help=f"--replace로 지울 데이터가 {REPLACE_ROW_LIMIT:,}행을 넘어도 바꾼다",
     )
     args = parser.parse_args(argv)
 
@@ -173,11 +187,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 low, high = conn.execute(
                     "SELECT min(join_sn), max(join_sn) FROM sdb1_i_pt_accd"
                 ).fetchone()
+                database = conn.execute("SELECT current_database()").fetchone()[0]
                 # 행 수가 같을 때만 내용까지 비교한다 (행 수가 다르면 이미 다른 데이터다).
                 same = db_counts == scenario_counts and content_matches(conn, TABLES, processed)
             join_range = None if low is None else (int(low), int(high))
             state = data_state(db_counts, scenario_counts, join_range, same_content=same)
-            action = decide(state, args.replace)
+            rows = sum(db_counts.values())
+            action = decide(state, args.replace, rows=rows, allow_large=args.allow_large)
 
             if action == "skip":
                 print("이미 사례 데이터가 들어 있습니다 (내용까지 같음). 바꾸지 않았습니다.")
@@ -190,6 +206,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                     file=sys.stderr,
                 )
                 return 2
+            if action == "refuse_large":
+                print(
+                    f"error: DB '{database}'에 {rows:,}행이 있습니다. 평가용 DB가 아니라 실제 "
+                    "데이터일 수 있어서 멈췄습니다. 평가 전용 DB가 맞으면 "
+                    "--replace --allow-large로 다시 실행하세요.",
+                    file=sys.stderr,
+                )
+                return 2
+            if action == "replace" and state == "other":
+                print(f"DB '{database}'의 기존 데이터 {rows:,}행을 지우고 사례 데이터로 바꿉니다.")
             with psycopg.connect(dsn, connect_timeout=5) as conn:
                 counts = load(conn, processed, replace=action == "replace")
         except LoadError as error:

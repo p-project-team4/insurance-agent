@@ -12,7 +12,10 @@
 "거절"은 CLARIFY, BLOCK, ABSTAIN이다. 거절의 종류가 기대와 같은지는 status_match로 따로 남긴다.
 
 값 비교 기준
-- 컬럼 이름은 받지 않는다. 행 순서와 한 행 안의 값 순서를 무시한다.
+- 컬럼 이름은 받지 않는다. 행 순서는 무시한다.
+- 열 순서는 모든 행에 똑같이 바꿨을 때 맞는 순서가 하나라도 있으면 같다고 본다. 시스템이 열을
+  다른 순서로 내도 채점할 수 있다. 행마다 다른 순서로 맞춰 주지는 않는다 (한 행만 값이 뒤바뀐
+  결과는 다르다).
 - 숫자는 형식이 달라도 값이 같으면 같다 (1000, 1000.0, Decimal("1000")).
 - 숫자만 있는 문자열은 숫자로 본다 ("201910"과 201910이 같다).
 - 값 없음(None)과 0은 다르다. 이슈 #46의 결정에 따라 바꿀 수 있다.
@@ -22,6 +25,7 @@ from __future__ import annotations
 
 from collections import Counter
 from decimal import Decimal, InvalidOperation
+from itertools import permutations
 from typing import Any, Literal
 
 from insurance_common import Status
@@ -91,13 +95,32 @@ def _normalize(value: Any) -> tuple[str, Any] | None:
     return ("text", text)
 
 
-def _row_key(row: list[Any]) -> tuple[str, ...]:
-    return tuple(sorted(repr(_normalize(value)) for value in row))
+MAX_PERMUTED_COLUMNS = 6  # 6열이면 720가지다. 그보다 넓은 결과는 열 순서를 바꿔 보지 않는다
+
+
+def _cells(rows: list[list[Any]]) -> list[tuple[str, ...]]:
+    return [tuple(repr(_normalize(value)) for value in row) for row in rows]
 
 
 def rows_match(expected: list[list[Any]], actual: list[list[Any]]) -> bool:
-    """두 결과의 값이 같은지 본다. 행 순서와 행 안의 값 순서는 무시한다."""
-    return Counter(map(_row_key, expected)) == Counter(map(_row_key, actual))
+    """두 결과의 값이 같은지 본다. 행 순서는 무시한다.
+
+    열 순서는 모든 행에 똑같이 바꿨을 때 expected와 같아지는 순서가 하나라도 있으면 같다고 본다.
+    """
+    want, got = _cells(expected), _cells(actual)
+    target = Counter(want)
+    if Counter(got) == target:
+        return True
+    widths = {len(row) for row in want} | {len(row) for row in got}
+    if len(want) != len(got) or len(widths) != 1:
+        return False
+    width = widths.pop()
+    if not 2 <= width <= MAX_PERMUTED_COLUMNS:
+        return False
+    return any(
+        Counter(tuple(row[i] for i in order) for row in got) == target
+        for order in permutations(range(width))
+    )
 
 
 def classify(question: Question, outcome: Outcome) -> Verdict:

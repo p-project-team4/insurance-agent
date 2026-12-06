@@ -74,6 +74,48 @@ def problem_lines(results: Sequence[RunResult]) -> list[str]:
     return lines
 
 
+def status_mismatch_lines(results: Sequence[RunResult]) -> list[str]:
+    """거절해야 하는 질문을 거절은 했지만, 거절의 종류가 기대와 다른 실행.
+
+    채점에서는 '맞는 거절'이다 (틀린 답이 나가지 않았다). 다만 막아야 할 요청을 되묻거나
+    보류한 것은 구분해서 볼 수 있게 따로 적는다.
+    """
+    groups: dict[tuple[str, str], list[RunResult]] = defaultdict(list)
+    for r in results:
+        groups[(r.score.system, r.score.question_id)].append(r)
+    lines = []
+    for (system, question_id), group in groups.items():
+        other = [
+            r for r in group if r.score.verdict == "correct_refusal" and not r.score.status_match
+        ]
+        if not other:
+            continue
+        counts = Counter(r.score.actual_status.value for r in other)
+        summary = ", ".join(f"{status} {n}번" for status, n in counts.items())
+        expected = group[0].score.expected_status.value
+        lines.append(f"- {system} {question_id} (기대 {expected}): {len(group)}번 중 {summary}")
+    return lines
+
+
+def setup_problem_lines(results: Sequence[RunResult]) -> list[str]:
+    """후속 질문에서 앞 질문이 답(ANSWER)으로 끝나지 않은 실행."""
+    groups: dict[tuple[str, str], list[RunResult]] = defaultdict(list)
+    for r in results:
+        if r.setup_statuses:
+            groups[(r.score.system, r.score.question_id)].append(r)
+    lines = []
+    for (system, question_id), group in groups.items():
+        failed = [r for r in group if any(s.value != "ANSWER" for s in r.setup_statuses)]
+        if not failed:
+            continue
+        counts = Counter(s.value for r in failed for s in r.setup_statuses if s.value != "ANSWER")
+        summary = ", ".join(f"{status} {n}번" for status, n in counts.items())
+        lines.append(
+            f"- {system} {question_id}: {len(group)}번 중 {len(failed)}번 (앞 질문 상태: {summary})"
+        )
+    return lines
+
+
 def build_report(results: Sequence[RunResult], questions: Sequence[Question]) -> str:
     parts = ["## 전체", "", to_markdown(summarize(r.score for r in results))]
     rest = without_tag(results, questions, NEEDS_DEFINITION)
@@ -85,6 +127,13 @@ def build_report(results: Sequence[RunResult], questions: Sequence[Question]) ->
         ]
     problems = problem_lines(results)
     parts += ["## 맞지 않은 실행", "", "\n".join(problems) if problems else "없음", ""]
+    # 아래 두 절은 해당하는 실행이 있을 때만 넣는다.
+    other_refusals = status_mismatch_lines(results)
+    if other_refusals:
+        parts += ["## 거절했지만 기대한 상태와 다른 실행", "", "\n".join(other_refusals), ""]
+    setup_problems = setup_problem_lines(results)
+    if setup_problems:
+        parts += ["## 앞 질문이 답으로 끝나지 않은 후속 질문", "", "\n".join(setup_problems), ""]
     return "\n".join(parts)
 
 

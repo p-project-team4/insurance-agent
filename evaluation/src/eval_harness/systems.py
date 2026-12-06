@@ -89,6 +89,9 @@ def backend_system(name: str, *, judge: bool, model: str) -> BackendSystem:
         from query_service.wiring import default_components
 
         components = default_components()
+        # QueryService를 만들 때도 허용 범위 안전장치(#43)가 환경변수를 확인한다.
+        # 그래서 값이 걸려 있는 이 안에서 만든다.
+        service = QueryService(components)
     if judge and getattr(components, "judge", None) is None:
         raise RuntimeError(
             "Judge를 켰는데 백엔드에 Judge가 조립되지 않았습니다. "
@@ -96,4 +99,4 @@ def backend_system(name: str, *, judge: bool, model: str) -> BackendSystem:
         )
     if not judge and getattr(components, "judge", None) is not None:
         raise RuntimeError("Judge를 껐는데 백엔드에 Judge가 조립되었습니다.")
-    return BackendSystem(name, QueryService(components))
+    return BackendSystem(name, service)

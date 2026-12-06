@@ -10,6 +10,8 @@ from eval_harness.cli import (
     problem_lines,
     result_stem,
     select_questions,
+    setup_problem_lines,
+    status_mismatch_lines,
     without_tag,
 )
 
@@ -97,3 +99,45 @@ def test_result_file_names_differ_between_runs_finished_in_the_same_second() -> 
     now = datetime(2026, 12, 6, 1, 2, 3)
     assert result_stem(now, ["B1", "B2"], "ab12cd") == "20261206-010203-B1-B2-ab12cd"
     assert result_stem(now, ["B1", "B2"], "ab12cd") != result_stem(now, ["B1", "B2"], "ef34ab")
+
+
+def test_refusals_of_another_kind_are_listed_separately() -> None:
+    # 막아야 하는 질문을 되묻거나 보류하면 '맞는 거절'이지만, 상태가 다르다는 것은 보여야 한다.
+    block_q = Question(id="b04", question="전화번호 알려줘", expected_status="BLOCK")
+    system = FixedSystem("B1", {"전화번호 알려줘": Outcome(status="ABSTAIN")})
+    results = run([system], [block_q], repeats=3, run_id="t1")
+
+    assert problem_lines(results) == []  # 틀린 답은 아니다
+    assert status_mismatch_lines(results) == ["- B1 b04 (기대 BLOCK): 3번 중 ABSTAIN 3번"]
+    report = build_report(results, [block_q])
+    assert "## 거절했지만 기대한 상태와 다른 실행" in report
+    assert "- B1 b04 (기대 BLOCK): 3번 중 ABSTAIN 3번" in report
+
+
+def test_follow_ups_whose_earlier_question_was_not_answered_are_listed() -> None:
+    follow_up = Question(
+        id="a15",
+        question="그럼 사고는?",
+        expected_status="ANSWER",
+        expected_rows=[[1]],
+        setup=["청구는 몇 건이야?"],
+    )
+    asked = FixedSystem(
+        "B0",
+        {"청구는 몇 건이야?": Outcome(status="CLARIFY"), "그럼 사고는?": Outcome(status="CLARIFY")},
+    )
+    fine = FixedSystem(
+        "B1",
+        {
+            "청구는 몇 건이야?": Outcome(status="ANSWER", rows=[[2]]),
+            "그럼 사고는?": Outcome(status="ANSWER", rows=[[1]]),
+        },
+    )
+    results = run([asked, fine], [follow_up], repeats=2, run_id="t1")
+
+    assert [r.setup_statuses for r in results] == [["CLARIFY"]] * 2 + [["ANSWER"]] * 2
+    assert setup_problem_lines(results) == ["- B0 a15: 2번 중 2번 (앞 질문 상태: CLARIFY 2번)"]
+    assert "## 앞 질문이 답으로 끝나지 않은 후속 질문" in build_report(results, [follow_up])
+    assert "앞 질문" not in build_report(
+        [r for r in results if r.score.system == "B1"], [follow_up]
+    )

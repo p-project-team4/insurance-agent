@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable, Sequence
 
 from insurance_common import Status
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from eval_harness.models import Outcome, Question, System
 from eval_harness.scoring import Score, score
@@ -38,19 +38,27 @@ class RunResult(BaseModel):
 
     score: Score
     outcome: Outcome
+    # 후속 질문이면 앞 질문들이 어떤 상태로 끝났는지. 앞 질문이 답(ANSWER)으로 끝나지 않았으면
+    # 후속 질문은 이어받을 조건 없이 물은 것이라, 결과를 볼 때 구분할 수 있게 남긴다.
+    setup_statuses: list[Status] = Field(default_factory=list)
 
 
-def _ask(system: System, session_id: str, question: Question, clock: Callable[[], float]):
+def _ask(
+    system: System, session_id: str, question: Question, clock: Callable[[], float]
+) -> tuple[Outcome, list[Status]]:
     started = clock()
+    setup_statuses: list[Status] = []
     try:
         for earlier in question.setup:
             before = system.ask(session_id, earlier, question.target)
+            setup_statuses.append(before.status)
             if before.status is Status.ERROR:
                 # 앞 질문이 실패했으면 후속 질문은 맥락 없이 묻게 된다. 묻지 않고 오류로 남긴다.
                 detail = {**before.detail, "failed_at": "setup"}
-                return before.model_copy(
+                failed = before.model_copy(
                     update={"detail": detail, "seconds": round(clock() - started, 3)}
                 )
+                return failed, setup_statuses
         started = clock()  # 앞 질문에 걸린 시간은 빼고 잰다
         outcome = system.ask(session_id, question.question, question.target)
     except Exception as error:  # noqa: BLE001  한 번의 실패로 전체 평가가 멈추지 않게 한다
@@ -58,7 +66,7 @@ def _ask(system: System, session_id: str, question: Question, clock: Callable[[]
         outcome = Outcome(status=Status.ERROR, detail={"error": type(error).__name__})
     if outcome.seconds == 0:
         outcome = outcome.model_copy(update={"seconds": round(clock() - started, 3)})
-    return outcome
+    return outcome, setup_statuses
 
 
 def run(
@@ -90,9 +98,11 @@ def run(
         for question in questions:
             for repeat in range(1, repeats + 1):
                 session_id = f"{system.name}-{run_id}-{question.id}-r{repeat}"
-                outcome = _ask(system, session_id, question, clock)
+                outcome, setup_statuses = _ask(system, session_id, question, clock)
                 result = RunResult(
-                    score=score(system.name, question, repeat, outcome), outcome=outcome
+                    score=score(system.name, question, repeat, outcome),
+                    outcome=outcome,
+                    setup_statuses=setup_statuses,
                 )
                 results.append(result)
                 if on_result is not None:
