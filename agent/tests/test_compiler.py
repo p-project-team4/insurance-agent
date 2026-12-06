@@ -12,7 +12,14 @@ from nl2sql_core.engine import CompiledQuery, CompileError, compile_ir
 
 SUBJECT = "9000101"
 SCOPE = Scope(allowed_join_sns=frozenset({9000101, 9000102}))
-METRICS = ["claim_count", "accident_count", "investigated_claim_count", "paid_amount_sum"]
+METRICS = [
+    "claim_count",
+    "accident_count",
+    "investigated_claim_count",
+    "paid_amount_sum",
+    "paid_count",
+    "denied_count",
+]
 ROLES = ["insured", "victim", None]
 
 
@@ -202,6 +209,92 @@ def test_ungrouped_has_having_and_grouped_does_not():
     assert paid.sql.endswith("AND p.pmnt_dt BETWEEN %s AND %s HAVING COUNT(*) > 0")
 
 
+def test_paid_count_exact():
+    c = compile_ir(ir(metrics=["paid_count"], role="insured"), SCOPE)
+    assert c.sql == (
+        "SELECT COUNT(DISTINCT (p.accd_sn, p.req_sn)) AS paid_count "
+        "FROM sdb1_i_pt_pmnt p WHERE (p.accd_sn, p.req_sn) IN ("
+        f"SELECT a.accd_sn, a.req_sn FROM sdb1_i_pt_accd a WHERE {INSURED}{ACCD_PERIOD}) "
+        "AND p.pmnt_jdgmnt_cd IN ('01', '02') HAVING COUNT(*) > 0"
+    )
+    assert c.params == (9000101, "201901", "201912")
+    assert c.columns == ["paid_count"]
+    assert c.tables == frozenset({"sdb1_i_pt_pmnt", "sdb1_i_pt_accd"})
+    assert any("여러" in r for r in c.applied_rules)
+
+
+def test_denied_count_exact_payment_period():
+    c = compile_ir(
+        ir(metrics=["denied_count"], role="insured", period=period("payment_month")), SCOPE
+    )
+    assert c.sql == (
+        "SELECT COUNT(DISTINCT (p.accd_sn, p.req_sn)) AS denied_count "
+        "FROM sdb1_i_pt_pmnt p WHERE (p.accd_sn, p.req_sn) IN ("
+        f"SELECT a.accd_sn, a.req_sn FROM sdb1_i_pt_accd a WHERE {INSURED}) "
+        "AND p.pmnt_jdgmnt_cd = '03' AND p.pmnt_dt BETWEEN %s AND %s HAVING COUNT(*) > 0"
+    )
+    assert c.params == (9000101, "201901", "201912")
+    assert any("여러" in r for r in c.applied_rules)
+
+
+def test_paid_and_denied_together_rejected():
+    # 심사결과 조건이 서로 다르면 한 쿼리로 묶을 수 없다
+    with pytest.raises(CompileError) as ei:
+        compile_ir(ir(metrics=["paid_count", "denied_count"], role="insured"), SCOPE)
+    assert (ei.value.status, ei.value.reason_code) == (EngineStatus.RETRY, "RETRY_COMPILE_FAILED")
+
+
+def test_insurance_type_group_exact():
+    c = compile_ir(ir(metrics=["paid_count"], role="insured", group_by=["insurance_type"]), SCOPE)
+    assert c.sql == (
+        "SELECT p.ins_gbn_cd AS insurance_type, "
+        "COUNT(DISTINCT (p.accd_sn, p.req_sn)) AS paid_count "
+        "FROM sdb1_i_pt_pmnt p WHERE (p.accd_sn, p.req_sn) IN ("
+        f"SELECT a.accd_sn, a.req_sn FROM sdb1_i_pt_accd a WHERE {INSURED}{ACCD_PERIOD}) "
+        "AND p.pmnt_jdgmnt_cd IN ('01', '02') GROUP BY p.ins_gbn_cd ORDER BY p.ins_gbn_cd"
+    )
+    assert c.columns == ["insurance_type", "paid_count"]
+
+
+def test_insurance_type_with_investigated_and_accident_month():
+    c = compile_ir(
+        ir(metrics=["investigated_claim_count"], role="insured",
+           group_by=["insurance_type"], dimensions=["accident_month"]),
+        SCOPE,
+    )  # fmt: skip
+    assert c.columns == ["insurance_type", "accident_month", "investigated_claim_count"]
+    assert c.sql.endswith("GROUP BY p.ins_gbn_cd, s.accd_dt ORDER BY p.ins_gbn_cd, s.accd_dt")
+
+
+MULTI_TYPE_RULE = "보험종류별 건수의 합이 전체 건수보다 클 수 있다"
+
+
+def test_insurance_type_adds_dimension_rule_only_when_used():
+    used = compile_ir(
+        ir(metrics=["paid_count"], role="insured", group_by=["insurance_type"]), SCOPE
+    )
+    assert sum(MULTI_TYPE_RULE in r for r in used.applied_rules) == 1
+    # 같은 차원을 group_by 와 dimensions 에 둘 다 써도 한 번만 들어간다
+    twice = compile_ir(
+        ir(metrics=["paid_count"], role="insured",
+           group_by=["insurance_type"], dimensions=["insurance_type"]),
+        SCOPE,
+    )  # fmt: skip
+    assert sum(MULTI_TYPE_RULE in r for r in twice.applied_rules) == 1
+    for kw in ({}, {"group_by": ["accident_month"]}, {"group_by": ["payment_month"]}):
+        c = compile_ir(ir(metrics=["paid_count"], role="insured", **kw), SCOPE)
+        assert not any(MULTI_TYPE_RULE in r for r in c.applied_rules)
+
+
+def test_insurance_type_rejected_for_non_review_table_metric_with_distinct_message():
+    with pytest.raises(CompileError) as ei:
+        compile_ir(
+            ir(metrics=["paid_amount_sum"], role="insured", group_by=["insurance_type"]), SCOPE
+        )
+    assert ei.value.reason_code == "RETRY_COMPILE_FAILED"
+    assert "지급심사 기준 지표에서만" in ei.value.message and "insurance_type" in ei.value.message
+
+
 # ---------------------------------------------------------------- 모든 조합의 공통 성질
 
 PERIODS = [
@@ -347,6 +440,14 @@ def test_unknown_metric_retry_message_has_id_only():
         # 기준 테이블이 다른 지표 조합
         {"metrics": ["claim_count", "paid_amount_sum"]},
         {"metrics": ["investigated_claim_count", "paid_amount_sum"]},
+        {"metrics": ["paid_count", "paid_amount_sum"]},
+        # 같은 지급심사 테이블이어도 고정 조건이 다른 지표 조합
+        {"metrics": ["investigated_claim_count", "paid_count"]},
+        {"metrics": ["paid_count", "denied_count"]},
+        # 보험종류는 지급심사 테이블 기준 지표에서만
+        {"metrics": ["paid_amount_sum"], "group_by": ["insurance_type"]},
+        {"metrics": ["claim_count"], "group_by": ["insurance_type"]},
+        {"metrics": ["accident_count"], "dimensions": ["insurance_type"]},
         # 사고 계열 지표에 지급월
         {"metrics": ["claim_count"], "group_by": ["payment_month"]},
         {"metrics": ["accident_count"], "dimensions": ["payment_month"]},

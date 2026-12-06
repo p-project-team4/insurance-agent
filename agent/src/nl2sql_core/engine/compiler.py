@@ -83,10 +83,12 @@ def _metrics(ir: QueryIR) -> list[MetricDef]:
         defs.append(METRICS[mid])
     if len({m.table for m in defs}) != 1:
         raise _retry("기준 테이블이 다른 지표는 한 번에 조회할 수 없습니다.")
+    if len({m.extra_where for m in defs}) != 1:
+        raise _retry("고정 조건이 다른 지표는 한 번에 조회할 수 없습니다.")
     return defs
 
 
-def _group_keys(ir: QueryIR, family: str) -> list[DimensionDef]:
+def _group_keys(ir: QueryIR, family: str, table: str) -> list[DimensionDef]:
     keys = []
     for did in _ordered_unique([*ir.group_by, *ir.dimensions]):
         if did not in DIMENSIONS:
@@ -94,6 +96,8 @@ def _group_keys(ir: QueryIR, family: str) -> list[DimensionDef]:
         d = DIMENSIONS[did]
         if d.family == "payment" and family != "payment":
             raise _retry(f"이 지표에는 쓸 수 없는 차원입니다: {did}")
+        if d.table is not None and d.table != table:
+            raise _retry(f"이 차원은 지급심사 기준 지표에서만 쓸 수 있습니다: {did}")
         keys.append(d)
     return keys
 
@@ -118,7 +122,7 @@ def compile_ir(ir: QueryIR, scope: Scope) -> CompiledQuery:
     subject = _target(ir, scope)  # 권한 범위가 가장 먼저
     metrics = _metrics(ir)
     family = metrics[0].family
-    keys = _group_keys(ir, family)
+    keys = _group_keys(ir, family, metrics[0].table)
     if ir.period is None:
         raise CompileError(
             EngineStatus.CLARIFY,
@@ -142,6 +146,8 @@ def compile_ir(ir: QueryIR, scope: Scope) -> CompiledQuery:
     )
     for m in metrics:
         rules.extend(r for r in m.rules if r not in rules)
+    for d in keys:
+        rules.extend(r for r in d.rules if r not in rules)
     if keys:
         rules.append("그룹 결과는 그룹 키 오름차순으로 고정한다")
 
