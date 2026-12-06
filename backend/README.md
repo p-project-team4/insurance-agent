@@ -133,6 +133,7 @@ Semantic RETRY와 Engine·결과 검증 실패는 턴당 최대 2회의 재시�
 | `QUERY_SERVICE_MOCK_DATA_ONLY` | 모의 데이터 전용 배포에서 `true`로 설정해야 Claude 호출 가능 |
 | `QUERY_SERVICE_ENGINE` | `mock`(기본, DB 없음) 또는 `nl2sql`(실제 엔진 + PostgreSQL 읽기 전용 계정) |
 | `QUERY_SERVICE_DB_CONNECT_TIMEOUT` | `nl2sql`일 때 DB 접속 대기 시간(초, 기본 5) |
+| `QUERY_SERVICE_ALLOW_MOCK_SCOPE` | `nl2sql` + mock 허용 범위(`MockTargetScope`, 요청 target을 그대로 허용) 조합은 아무 대상자나 조회되므로 기본으로 서버 시작을 막는다. 모의DB 확인용으로만 `true` (#43) |
 
 승인된 번들에서 자유로운 모의 질문, 같은 대상의 후속 질문 및 동적 재해석을 지원한다. 실제 개인정보·기관 원본 자료·물리 매핑을 포함한 환경에서는 Claude 모드를 사용하지 않는다.
 
@@ -157,7 +158,7 @@ pip install -e ../agent            # nl2sql_core 설치 (또는 pip install -e "
 # DB 접속 정보: 환경변수 또는 backend/.env (agent/.env.example 형식, 읽기 전용 계정만 있으면 된다)
 #   POSTGRES_HOST, POSTGRES_PORT, POSTGRES_DB, POSTGRES_READONLY_USER, POSTGRES_READONLY_PASSWORD
 python scripts/check_engine_db.py --join-sn <DB에 있는 가명 차주번호>   # 고정 IR로 DB 연결만 확인
-QUERY_SERVICE_ENGINE=nl2sql uvicorn query_service.api:app --reload  # API 전체를 실제 엔진으로
+QUERY_SERVICE_ENGINE=nl2sql QUERY_SERVICE_ALLOW_MOCK_SCOPE=true uvicorn query_service.api:app --reload  # 모의DB 전용 (#43)
 ```
 
 `QUERY_SERVICE_INTERPRETER=mock`이면 질문과 상관없이 고정 IR(`claim_count`, 데이터 전체 기간, 사고일 기준)이 엔진으로 간다.
