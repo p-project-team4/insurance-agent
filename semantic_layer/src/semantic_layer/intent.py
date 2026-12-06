@@ -3,7 +3,7 @@
 from typing import Literal, Self
 
 from insurance_common import Month
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
 
 class Model(BaseModel):
@@ -73,14 +73,25 @@ class InterpretedIntent(IntentSlots):
     applied_rules: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def validate_outcome(self) -> Self:
+    def validate_outcome(self, info: ValidationInfo) -> Self:
         if self.clarify_options and self.status != "CLARIFY":
             raise ValueError("선택지는 CLARIFY에만 포함할 수 있습니다.")
         if self.status == "RESOLVED":
             if self.reason is not None or self.clarification is not None:
                 raise ValueError("정상 해석에 중단 사유나 재질문을 담을 수 없습니다.")
-            if any(getattr(self, field) for field in self.inherit):
-                raise ValueError("명시한 조건을 동시에 계승할 수 없습니다.")
+            repeated = [field for field in self.inherit if getattr(self, field)]
+            if repeated:
+                confirmed = info.context
+                if (
+                    not isinstance(confirmed, IntentConditions)
+                    or self.pending_action not in (None, "continue")
+                    or any(getattr(self, f) != getattr(confirmed, f) for f in repeated)
+                ):
+                    raise ValueError("명시한 조건을 동시에 계승할 수 없습니다.")
+                # Only an exact restatement of a confirmed pending value is redundant.
+                self.inherit = [
+                    field for field in self.inherit if field not in repeated
+                ]
             return self
 
         if self.status != "CLARIFY" and any(

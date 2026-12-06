@@ -239,6 +239,14 @@ def _reference[T](entries: Mapping[str, T], key: str, path: str) -> T:
 
 
 class LogicalCatalog(CatalogModel):
+    @property
+    def active_semantic_rule_ids(self) -> list[str]:
+        return sorted(
+            key
+            for key, rule in self.rules.items()
+            if rule.executor == "llm" and rule.status == "active"
+        )
+
     entities: Annotated[dict[CatalogId, Entity], Field(min_length=1)]
     metrics: Annotated[dict[CatalogId, Metric], Field(min_length=1)]
     dimensions: Annotated[dict[CatalogId, Dimension], Field(min_length=1)]

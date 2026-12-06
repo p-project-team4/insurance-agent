@@ -9,7 +9,7 @@ from yaml.constructor import ConstructorError
 from yaml.nodes import MappingNode
 
 from .catalog_models import CATALOG_SECTIONS, LogicalCatalog
-from .clarification import calendar_literal, short_reply
+from .clarification import PendingClarification, calendar_literal, short_reply
 from .intent import IntentConditions, IntentSlots, InterpretedIntent, MonthRange
 from .models import SemanticRequest, SemanticResult
 from .processing import normalize, validate_handlers
@@ -159,6 +159,42 @@ def _names_slot(value, evidence: str) -> bool:
     )
 
 
+def _standalone_metric_question(
+    question: str, pending: PendingClarification, catalog: LogicalCatalog
+) -> bool:
+    """Recognize a complete dated metric lookup, never a fragment or arbitrary suffix."""
+    match = re.fullmatch(
+        r"\s*\d{4}년\s*(?:\d{1,2}월\s*)?(?P<metric>.+?)"
+        r"\s*(?:[은는]\s*[?？]|[을를]?\s*(?:조회해|알려)\s*(?:줘|주세요)[.?？]?)\s*",
+        question,
+    )
+    if not match or not calendar_literal(question):
+        return False
+    name = match["metric"].strip()
+    for metric in catalog.metrics.values():
+        aliases = (metric.name, *metric.synonyms)
+        pattern = _SLOT_TERMS.get(metric.id)
+        if metric.status != "active" or not (
+            name in aliases or (pattern and re.fullmatch(pattern, name))
+        ):
+            continue
+        # A fully worded answer may still be selecting or refining this measure.
+        prior_text = " ".join(
+            [
+                pending.original_question,
+                *(turn.reply for turn in pending.exchanges),
+                pending.prompt.message,
+                *pending.prompt.options,
+            ]
+        )
+        return not (
+            metric.id in pending.conditions.metrics
+            or any(alias in prior_text for alias in aliases)
+            or (pattern and re.search(pattern, prior_text))
+        )
+    return False
+
+
 def _clarify_period(conditions: IntentConditions) -> SemanticResult:
     return SemanticResult(
         status="CLARIFY",
@@ -214,7 +250,11 @@ def _continue_intent(request, intent, kind):
         # phrase requires more information than a change flag.
         return _clarify_period(prior)
     elif old is not None:
-        if kind is None and intent.time_expression not in (None, old):
+        if (
+            kind is None
+            and intent.time_expression not in (None, old)
+            and intent.time_expression.kind != "inherit"
+        ):
             return _clarify_period(prior)
         updates["time_expression"] = old
     elif intent.time_expression is not None and not _PERIOD_HINT.search(evidence):
@@ -228,7 +268,23 @@ def _continue_intent(request, intent, kind):
             requires_input=True,
             pending_conditions=prior.model_copy(update=updates),
         )
-    updates["inherit"] = [field for field in intent.inherit if field not in updates]
+    # Previous-IR references cannot pass through to normalization on a pending turn.
+    # Known fields have been merged above. Only genuinely unspecified role/date
+    # basis may be left to the normal role scope and metric default.
+    for field in intent.inherit:
+        if field in updates:
+            continue
+        if field in ("role", "time_dimension") and not any(
+            re.search(_EDIT_HINTS[field], text) for text in user_evidence
+        ):
+            continue
+        return SemanticResult(
+            status="CLARIFY",
+            clarification="이어받을 조건이 없습니다. 해당 조회 조건을 지정해 주세요.",
+            requires_input=True,
+            pending_conditions=prior.model_copy(update=updates),
+        )
+    updates["inherit"] = []
     return intent.model_copy(update=updates)
 
 
@@ -341,10 +397,32 @@ def resolve(
         request = request.model_copy(update={"previous_ir": None, "question": reply})
 
     catalog = load_catalog(catalog_dir)
+
+    def start_new_question() -> SemanticResult:
+        if defer_new_question:
+            # The graph checkpoints abandonment before invoking the fresh interpreter.
+            return SemanticResult(
+                status="RETRY", starts_new_question=True, reason="독립 질문 재해석"
+            )
+        fresh = request.model_copy(
+            update={"pending_clarification": None, "attempted_ir": None, "feedback": []}
+        )
+        return resolve(
+            fresh, interpreter, catalog_dir=catalog_dir, today=today
+        ).model_copy(update={"starts_new_question": True})
+
+    if (
+        pending
+        and pending.original_question
+        and kind is None
+        and _standalone_metric_question(request.question, pending, catalog)
+    ):
+        return start_new_question()
     prompt = CatalogPrompt(build_prompt(catalog), catalog_dir)
     try:
         intent = InterpretedIntent.model_validate(
-            interpreter(prompt, request.model_dump_json())
+            interpreter(prompt, request.model_dump_json()),
+            context=pending.conditions if pending else None,
         )
     except ValidationError:
         return SemanticResult(
@@ -359,21 +437,7 @@ def resolve(
     if pending and intent.pending_action == "cancel":
         return SemanticResult(status="ABSTAIN", reason="조회 요청을 취소했습니다.")
     if pending and kind is None and intent.pending_action == "new_question":
-        if defer_new_question:
-            # The graph checkpoints abandonment before invoking the fresh interpreter.
-            return SemanticResult(
-                status="RETRY", starts_new_question=True, reason="독립 질문 재해석"
-            )
-        # Interpret the independent question in isolation, even if the first output mixed contexts.
-        fresh = request.model_copy(
-            update={
-                "pending_clarification": None,
-                "attempted_ir": None,
-                "feedback": [],
-            }
-        )
-        result = resolve(fresh, interpreter, catalog_dir=catalog_dir, today=today)
-        return result.model_copy(update={"starts_new_question": True})
+        return start_new_question()
     if (
         pending
         and kind is None

@@ -43,12 +43,8 @@ def test_claude_pending_projection_is_scoped_and_scrubbed():
     pytest.importorskip("anthropic")
     client = Mock()
     client.messages.create.return_value = SimpleNamespace(
-        stop_reason="end_turn",
-        content=[
-            SimpleNamespace(
-                type="text", text='{"status":"ABSTAIN","reason":"모의 보류"}'
-            )
-        ],
+        stop_reason="refusal",
+        content=[],
     )
     request = SemanticRequest(
         question="1번", target_id="101", pending_clarification=context()
@@ -123,3 +119,43 @@ def test_direct_claude_adapter_validates_subject_mentions_inside_pending(
         assert "101" not in payload
     else:
         assert result.status == "BLOCK"
+
+
+def test_explicit_and_inherited_metric_requires_matching_pending_evidence():
+    from pydantic import ValidationError
+
+    from semantic_layer.intent import InterpretedIntent
+
+    fields = {"status": "RESOLVED", "metrics": ["claim_count"], "inherit": ["metrics"]}
+    with pytest.raises(ValidationError):
+        InterpretedIntent.model_validate(fields)
+    with pytest.raises(ValidationError):
+        InterpretedIntent.model_validate(
+            fields, context=IntentConditions(metrics=["accident_count"])
+        )
+    valid = InterpretedIntent.model_validate(
+        fields, context=IntentConditions(metrics=["claim_count"])
+    )
+    assert valid.metrics == ["claim_count"] and not valid.inherit
+
+
+def test_absent_group_reference_does_not_execute_an_ungrouped_pending_query():
+    pending = PendingClarification(
+        target_id="101",
+        original_question="청구 건수는?",
+        prompt=ClarificationPrompt(message="어느 기간인가요?", requires_input=True),
+        conditions=IntentConditions(metrics=["claim_count"]),
+    )
+    req = SemanticRequest(
+        target_id="101", question="2018년", pending_clarification=pending
+    )
+    result = resolve(
+        req,
+        lambda *_: {
+            "status": "RESOLVED",
+            "pending_action": "continue",
+            "inherit": ["group_by"],
+        },
+    )
+    assert result.status == "CLARIFY" and result.query_ir is None
+    assert result.pending_conditions.time_expression.year == 2018

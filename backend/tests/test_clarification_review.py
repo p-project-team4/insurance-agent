@@ -146,7 +146,7 @@ def test_guard_keeps_current_policy_with_pending_prompt(reply):
 
 
 def test_new_question_checkpoint_precedes_fresh_semantic_call():
-    outputs = iter([PAYMENT, dict(CLAIM, pending_action="new_question")])
+    outputs = iter([PAYMENT])
 
     def interpret(*_):
         try:
@@ -332,3 +332,49 @@ def test_metric_clarification_keeps_the_period_already_supplied():
     assert d.ask("청구 건수").status == "ANSWER"
     ir = d.engine.run.call_args.args[0]
     assert (ir.metrics, ir.period.start) == (["claim_count"], "2018-01")
+
+
+@pytest.mark.parametrize("deny", [False, True])
+def test_complete_new_lookup_is_interpreted_in_isolation(deny):
+    import json
+
+    requests = []
+
+    def interpret(_, payload):
+        req = json.loads(payload)
+        requests.append(req)
+        if req["question"] == ORIGINAL:
+            return PAYMENT
+        if req["pending_clarification"]:
+            return {"status": "BLOCK", "reason": "미결 질문을 먼저 해결해 주세요."}
+        if deny:
+            return {"status": "BLOCK", "reason": "합성 보안 차단"}
+        return CLAIM
+
+    d = Dialogue(interpreter=interpret)
+    assert d.ask(ORIGINAL).status == "CLARIFY"
+    result = d.ask("2019년 청구 건수는?")
+    assert len(requests) == 2
+    assert requests[-1]["pending_clarification"] is None
+    assert requests[-1]["previous_ir"] is None
+    assert d.state()["pending_clarification"] is None
+    if deny:
+        assert result.status == "BLOCK"
+        d.engine.run.assert_not_called()
+    else:
+        assert result.status == "ANSWER"
+        ir = d.engine.run.call_args.args[0]
+        assert (ir.metrics, ir.period.start, ir.period.end) == (
+            ["claim_count"],
+            "2019-01",
+            "2019-12",
+        )
+        assert d.engine.run.call_count == 1
+
+
+def test_complete_lookup_that_names_the_offered_metric_keeps_pending():
+    d = Dialogue(PAYMENT, dict(ACCEPT, time_expression=year(2018)))
+    assert d.ask(ORIGINAL).status == "CLARIFY"
+    assert d.ask("2018년 지급액 합계를 조회해 주세요").status == "ANSWER"
+    assert d.requests[-1]["pending_clarification"]["original_question"] == ORIGINAL
+    assert d.engine.run.call_args.args[0].metrics == ["paid_amount_sum"]
