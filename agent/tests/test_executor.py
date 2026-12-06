@@ -15,7 +15,8 @@ from nl2sql_core.engine.executor import PostgresExecutor
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("POSTGRES_READONLY_PASSWORD", "pw-for-test")
-    monkeypatch.delenv("DB_CONNECT_TIMEOUT_SECONDS", raising=False)
+    # 로컬 .env 값에 흔들리지 않게 설정값을 고정한다 (환경변수가 .env보다 우선)
+    monkeypatch.setenv("DB_CONNECT_TIMEOUT_SECONDS", "5")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -49,3 +50,9 @@ def test_connect_timeout_injectable(monkeypatch):
         with ex.session():
             pass
     assert seen["kwargs"]["connect_timeout"] == 2
+
+
+@pytest.mark.parametrize("bad", [0, -1])
+def test_connect_timeout_must_be_positive(bad):
+    with pytest.raises(ValueError):
+        PostgresExecutor(timeout_seconds=1, max_rows=10, connect_timeout_seconds=bad)

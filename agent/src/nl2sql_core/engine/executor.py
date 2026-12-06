@@ -105,12 +105,18 @@ class PostgresExecutor:
         max_rows: int | None = None,
         connect_timeout_seconds: int | None = None,
     ) -> None:
+        if connect_timeout_seconds is not None and connect_timeout_seconds <= 0:
+            raise ValueError("connect_timeout_seconds 는 0보다 커야 합니다")
         settings = None
         if connect is None or timeout_seconds is None or max_rows is None:
             settings = get_settings()
         if connect is None:
             dsn = settings.readonly_dsn()
-            ct = connect_timeout_seconds or settings.db_connect_timeout_seconds
+            ct = (
+                connect_timeout_seconds
+                if connect_timeout_seconds is not None
+                else settings.db_connect_timeout_seconds
+            )
             # 접속 대기 제한: DB가 응답하지 않을 때 무한정 기다리지 않는다
             connect = lambda: psycopg.connect(dsn, connect_timeout=ct)  # noqa: E731
         self._connect = connect
