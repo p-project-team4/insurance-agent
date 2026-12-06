@@ -277,7 +277,8 @@ def render_evidence(resp: dict):
 top_bar = st.container()  # 요청 건 바: 질문 처리 후 채움
 chat_col, ev_col = st.columns([3, 2], gap="large")
 
-question = st.chat_input("질문을 입력하세요 (예: A 최근 사고 몇 건이야?)", disabled=not target_ok,
+example_target = st.session_state.target.strip() if target_ok else DEMO_TARGET
+question = st.chat_input(f"질문을 입력하세요 (예: {example_target} 최근 사고 몇 건이야?)", disabled=not target_ok,
                          max_chars=QUESTION_MAX_LEN)
 if st.session_state.pending:
     question, st.session_state.pending = st.session_state.pending, None
