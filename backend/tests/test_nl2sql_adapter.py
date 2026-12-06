@@ -273,3 +273,32 @@ def test_fake_executor_injection_still_allowed(monkeypatch: pytest.MonkeyPatch) 
     adapter = Nl2SqlEngineAdapter(FakeExecutor(rows=[(1,)]))
     assert adapter.uses_real_db is False
     service_with(FakeExecutor(rows=[(1,)]))  # 오류 없음
+
+
+# ---------------------------------------------------------------- 접속 대기 시간 (#55)
+def test_readonly_executor_passes_backend_connect_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """backend 설정값(QUERY_SERVICE_DB_CONNECT_TIMEOUT)이 엔진 기본 실행기의 connect_timeout으로 간다."""
+    import psycopg
+    from nl2sql_core.config import get_settings
+
+    from query_service import config
+    from query_service.adapters.nl2sql import readonly_executor
+
+    seen: dict = {}
+
+    def fake_connect(*args, **kwargs):
+        seen.update(kwargs)
+        raise psycopg.OperationalError("fake")
+
+    monkeypatch.setattr(psycopg, "connect", fake_connect)
+    monkeypatch.setattr(config, "DB_CONNECT_TIMEOUT_SECONDS", 7)
+    monkeypatch.setenv("POSTGRES_READONLY_PASSWORD", "test-only")
+    get_settings.cache_clear()
+    try:
+        ex = readonly_executor()
+        with pytest.raises(EngineError):
+            with ex.session():
+                pass
+    finally:
+        get_settings.cache_clear()
+    assert seen["connect_timeout"] == 7
