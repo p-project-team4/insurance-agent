@@ -122,7 +122,7 @@ Semantic RETRY와 Engine·결과 검증 실패는 턴당 최대 2회의 재시�
 `previous_ir`는 같은 세션의 마지막 ANSWER를 보관한다. `attempted_ir`는 현재 턴의 직전 실패 IR이며, IR 생성 전 실패하면 비어 있다.
 `feedback`에는 이번 턴의 해석 오류 설명 또는 실행·검증 실패 코드가 누적된다. 다음 턴은 빈 feedback으로 시작한다.
 
-응답의 `evidence.semantic`은 해석기가 보고한 `semantic_rules`, Python이 적용한 `default_rules`와 검증한 `constraint_rules`, 기간의 해석 기준 `time_basis`를 담는다. 기존 `applied_rules`도 제공한다. Semantic CLARIFY의 문장은 `message`로 전달한다. 선택지 및 반복 질문 제어는 Backend 후속 계약이다.
+응답의 `evidence.semantic`은 해석기가 보고한 `semantic_rules`, Python이 적용한 `default_rules`와 검증한 `constraint_rules`, 기간의 해석 기준 `time_basis`를 담는다. 기존 `applied_rules`도 제공한다. CLARIFY 문장과 선택지는 `message`와 `clarify_options`로 전달한다. 같은 세션·대상의 재질문에는 `pending_clarification`으로 원 질문·확인 내용·부분 조건을 전달한다. 대상이 바뀌면 이전 대상의 성공 IR과 미결 상태를 지운다.
 
 | 환경변수 | 값 |
 | --- | --- |

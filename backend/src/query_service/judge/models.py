@@ -32,6 +32,7 @@ class JudgeRequest(_Model):
     # 이전 턴에서 답한 IR. 후속 질문("그래서 총 얼마야")은 질문만 보면 대상과 기간이 없어서,
     # 이게 없으면 멀쩡한 IR을 틀렸다고 판정하게 된다.
     previous_ir: QueryIR | None = None
+    confirmed_context: list[str] = Field(default_factory=list)
 
 
 class JudgeVerdict(_Model):

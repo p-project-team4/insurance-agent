@@ -24,20 +24,24 @@ assert result.query_ir.period.start == "2020-01"
 
 해석기는 시스템 프롬프트와 요청 JSON을 받아 내부 `InterpretedIntent`를 반환한다. 계승할 필드는 `inherit`로 지정한다. 이전 기간의 양 끝은 `time_expression.kind=inherit`, 이전 기간 기준까지 유지하려면 `inherit`에 `time_dimension`도 포함한다. Python은 명시한 기간을 그대로 유지한다. 최근 N개월에는 `data_reference_month`(기본 2020-06)를 포함한다. 올해와 작년은 달력 연도 전체, 이번 달은 현재 월이다. 테스트는 `resolve(..., today=date(...))`로 날짜를 고정한다. 기간이 없으면 재질문한다.
 
-성공 조회에서 역할만 바꾸는 후속 질문은 이전 지표, 표시 항목, 그룹, 기간과 기간 기준을 계승한다. 그룹 없는 전체 합계를 명시하면 표시 항목과 그룹을 계승하지 않는다. `CLARIFY` 직후의 짧은 답변은 현재 미결 질문과 연결되지 않는다. 조회 조건을 담은 완전한 질문을 새로 입력할 수 있다.
+성공 조회에서 역할만 바꾸는 후속 질문은 이전 지표, 표시 항목, 그룹, 기간과 기간 기준을 계승한다. 그룹 없는 전체 합계를 명시하면 표시 항목과 그룹을 계승하지 않는다.
+
+같은 세션·대상의 `CLARIFY` 뒤에는 Backend가 다음 `SemanticRequest.pending_clarification`에 원 질문, 최신 확인 문장과 선택지, 앞선 확인 응답, 부분 조건을 전달한다. 이때 `previous_ir`는 비운다. 자유 응답에 대해 해석기는 `pending_action`으로 계속·새 질문·취소를 구분한다. 해석기가 제시한 `changed_conditions`는 변경 후보다. 확인 응답에 적힌 연도·월·범위를 우선하고, 기간 변경의 근거가 모호하면 다시 묻는다. 독립 질문으로 전환하면 체크포인트의 미결 상태를 비운 뒤 새 해석을 시작한다.
+
+미결 확인에 답할 때 해석기는 `inherit=[]`로 두고 새 응답의 조건을 전달한다. Python이 원 질문에서 확인된 조건을 유지하고 사용자가 명시한 추가·정정 조건을 병합한다. 모델이 계승 표시를 내더라도 명시값과 중복된 표시는 체크포인트의 확정값과 일치해야 한다. 참조한 역할·시간 기준이 미지정이면 기존 역할 범위와 지표의 기본 시간 기준을 적용한다. 근거가 필요한 조건을 찾을 수 없으면 재질문한다. 일반 후속 질문의 `inherit`는 같은 대상의 성공 IR을 참조하며 명시값과의 중복은 검증 오류다.
 
 ## 결과 처리
 
 | 상태 | 호출자 동작 |
 | --- | --- |
 | RESOLVED | 공용 QueryIR을 다음 단계로 전달한다. |
-| CLARIFY | clarification을 사용자에게 전달한다. 선택지, 이전 재질문과 사용자 답변 연결은 Backend 리뷰 대상이다. |
+| CLARIFY | clarification과 clarify_options를 사용자에게 전달하고 pending_conditions를 미결 상태에 보존한다. requires_input이면 단순 동의에는 같은 질문을 다시 표시한다. |
 | BLOCK / ABSTAIN | reason을 전달하고 조회를 중단한다. 대상 변경은 BLOCK, 명확한 미지원 조건은 ABSTAIN이다. |
 | RETRY | reason과 선택적 attempted_ir로 같은 질문을 재해석한다. Graph가 Semantic·Engine·결과 검증에 걸쳐 최초 시도 이후 최대 두 번 재시도한다. |
 
 `applied_rules`는 호환용 목록이다. `semantic_rules`는 모델이 참고했다고 보고한 의미 규칙, `default_rules`는 실제 적용한 기본값, `constraint_rules`는 통과한 검사다. `time_basis`에는 사용자 지정, 계승, 데이터 기준월 또는 현재 날짜를 기록한다. Backend는 구조화된 근거를 `evidence.semantic`에 담는다. 재시도 시작 시 이전 표·SQL·답변을 비운다. 성공한 턴만 다음 대화의 previous_ir를 갱신한다.
 
-Backend의 `QueryInterpreter.interpret` 포트에 `attempted_ir: QueryIR | None = None` 키워드 인자가 추가됐다. Graph는 최초 시도에도 이 인자를 `None`으로 전달한다. 별도 구현체와 테스트 더블도 새 시그니처를 받아야 한다.
+Backend의 `QueryInterpreter.interpret` 포트는 최초 시도에 `attempted_ir=None`을 전달한다. 미결 확인을 처리하는 구현체는 추가 키워드 `pending_clarification`을 받는다. 이 객체에는 실행 가능한 IR이 없다. Judge의 선택 입력 `confirmed_context`는 원 질문과 실제로 선택·확인한 내용 및 정정을 순서대로 담는다. 대상 표기는 정리하고 후보 IR은 별도 필드에 전달한다.
 
 ## 패키지와 외부 호출
 
@@ -52,6 +56,6 @@ Claude 응답은 종료 사유를 먼저 확인한다. 거절과 토큰 한도�
 | 담당 | 확인 사항 |
 | --- | --- |
 | Engine | 실제 0원·빈 집합·`SUM NULL`의 구분을 확인한다. 부분 기간의 제공 범위와 누락 범위를 Backend에 전달할 계약을 확인한다. |
-| Backend | **시연 우선.** 조회 조건을 “바꿔 줘”라는 후속 질문이 쓰기 요청으로 차단되는 Guard 동작을 확인한다. 실제 Engine `run()` 연결과 정적 범위 검사·Engine 범위 판단의 책임을 정리한다. `CLARIFY` 응답 뒤의 짧은 답변에 미결 질문과 재질문을 연결할 방식을 확인한다. |
+| Backend | **시연 우선.** 조회 조건을 “바꿔 줘”라는 후속 질문이 쓰기 요청으로 차단되는 Guard 동작을 확인한다. 정적 범위 검사·Engine 범위 판단의 책임과 취소·단독 동의 응답의 사유 코드를 검토한다. |
 | Judge | Logical Catalog와 공용 IR로 질의의 의미를 검증하고, 오류가 있으면 실패 IR과 수정 근거를 기존 재해석 계약으로 전달하는 방식을 확인한다. |
 | Frontend | **시연 우선.** 화면의 기본 가명 ID와 업무용 숫자 대상의 매핑·입력 안내를 Backend와 확인한다. `evidence.semantic`의 기간 기준과 규칙 종류를 조사 화면에 표시할 범위를 정한다. |

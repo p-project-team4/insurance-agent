@@ -217,7 +217,10 @@ class RecordingInterpreter:
         self.results = list(results)
         self.calls: list[dict] = []
 
-    def interpret(self, question, target, history, previous_ir, feedback, attempted_ir=None):
+    def interpret(
+        self, question, target, history, previous_ir, feedback, attempted_ir=None,
+        pending_clarification=None,
+    ):
         self.calls.append({
             "previous_ir": previous_ir, "feedback": list(feedback), "attempted_ir": attempted_ir,
         })
