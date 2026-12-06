@@ -126,9 +126,18 @@ def test_no_match_zero_rows(ex):
     assert r.rows == [] and r.row_count == 0
 
 
-def test_no_match_aggregate_null_becomes_zero(ex):
-    # 사례 5: 9000503 은 피보험자로는 사고가 없다 -> DB 가 0줄 -> 0 한 줄
+def test_no_match_aggregate_paid_sum_is_null(ex):
+    # 사례 5: 9000503 은 피보험자로는 사고가 없다 -> DB 가 0줄 -> 지급액 합계는 비움(None)
     r = run(make_ir(9000503, ["paid_amount_sum"]), SCOPE, executor=ex)
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason == EmptyReason.NO_MATCH
+    assert r.rows == [[None]]
+    assert "조건에 맞는 행이 없어 합계를 비워 둠" in r.applied_rules
+    assert "조건에 맞는 행이 없어 0으로 표시" not in r.applied_rules
+
+
+def test_no_match_aggregate_count_is_zero(ex):
+    # 건수 지표는 기록이 없으면 0 으로 채운다
+    r = run(make_ir(9000503, ["accident_count"]), SCOPE, executor=ex)
     assert r.status == EngineStatus.EXECUTED and r.empty_reason == EmptyReason.NO_MATCH
     assert r.rows == [[0]]
     assert "조건에 맞는 행이 없어 0으로 표시" in r.applied_rules
@@ -151,8 +160,8 @@ def test_no_payment_records_is_no_match(ex):
     )
     r = run(make_ir(sn, ["paid_amount_sum"]), SCOPE, executor=ex)
     assert r.status == EngineStatus.EXECUTED and r.empty_reason == EmptyReason.NO_MATCH
-    assert r.rows == [[0]]
-    assert "조건에 맞는 행이 없어 0으로 표시" in r.applied_rules
+    assert r.rows == [[None]]
+    assert "조건에 맞는 행이 없어 합계를 비워 둠" in r.applied_rules
 
 
 def test_payment_records_with_zero_sum_is_real_zero(ex):
