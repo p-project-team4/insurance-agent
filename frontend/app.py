@@ -22,8 +22,7 @@ from ui_extras import (clear_report, init_report_state, render_add_to_report,
 st.set_page_config(page_title="보험 조사 지원", page_icon="🔎", layout="wide")
 
 # 시연용 요청 대상자 (모의DB에 있는 숫자 가명 차주번호 join_sn). README "시연용 요청 대상자" 참고.
-# TODO(#48): 팀이 정한 시연용 번호로 바꾸기. 지금 값은 임시값이다.
-DEMO_TARGET = "1"
+DEMO_TARGET = "9000101"
 
 STATUS_STYLE = {
     "ANSWER": ("답변", "green"),
