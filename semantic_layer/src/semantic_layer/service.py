@@ -10,7 +10,7 @@ from yaml.nodes import MappingNode
 
 from .catalog_models import CATALOG_SECTIONS, LogicalCatalog
 from .clarification import calendar_literal, short_reply
-from .intent import IntentConditions, InterpretedIntent, MonthRange
+from .intent import IntentConditions, IntentSlots, InterpretedIntent, MonthRange
 from .models import SemanticRequest, SemanticResult
 from .processing import normalize, validate_handlers
 from .prompt import build_prompt
@@ -90,7 +90,7 @@ def _conditions(
 ) -> IntentConditions | None:
     """Keep explicitly interpreted slots across a clarification, including resolved references."""
     previous = request.previous_ir
-    fields = {name: getattr(intent, name) for name in IntentConditions.model_fields}
+    fields = {name: getattr(intent, name) for name in IntentSlots.model_fields}
     if previous:
         for name in intent.inherit:
             if name == "time_dimension":
@@ -104,12 +104,21 @@ def _conditions(
             if period
             else None
         )
-    if (
-        not request.pending_clarification
-        and not intent.inherit
-        and not (intent.time_expression and intent.time_expression.kind == "inherit")
-    ):
-        fields["time_expression"] = calendar_literal(request.question)
+    if not request.pending_clarification:
+        literal = calendar_literal(request.question)
+        inherits_period = (
+            intent.time_expression and intent.time_expression.kind == "inherit"
+        )
+        if literal or not inherits_period or _PERIOD_HINT.search(request.question):
+            fields["time_expression"] = literal
+        if intent.status == "CLARIFY":
+            defaults = IntentConditions()
+            for field in _EDIT_HINTS:
+                candidate = getattr(intent, field)
+                if candidate and not _names_slot(candidate, request.question):
+                    fields[field] = getattr(defaults, field)
+                    if field == "metrics":
+                        fields["needs_metric_confirmation"] = True
     if request.pending_clarification or any(fields.values()):
         return IntentConditions(**fields)
     return None
@@ -161,7 +170,8 @@ def _clarify_period(conditions: IntentConditions) -> SemanticResult:
 
 def _continue_intent(request, intent, kind):
     pending = request.pending_clarification
-    evidence = pending.user_evidence(request.question)[-1]
+    user_evidence = pending.user_evidence(request.question)
+    evidence = user_evidence[-1]
     prior = pending.conditions
     edits = set(intent.changed_conditions)
     updates = {}
@@ -172,7 +182,9 @@ def _continue_intent(request, intent, kind):
         candidate = getattr(intent, field)
         if candidate != known and _names_slot(candidate, evidence):
             continue
-        if field in edits and candidate != known:
+        if candidate != known and (
+            field in edits or (field == "metrics" and candidate)
+        ):
             removal = (
                 not candidate
                 and re.search(pattern, evidence)
@@ -207,6 +219,15 @@ def _continue_intent(request, intent, kind):
         updates["time_expression"] = old
     elif intent.time_expression is not None and not _PERIOD_HINT.search(evidence):
         return _clarify_period(prior)
+    if prior.needs_metric_confirmation and not any(
+        _names_slot(intent.metrics, text) for text in user_evidence
+    ):
+        return SemanticResult(
+            status="CLARIFY",
+            clarification="조회할 지표를 지정해 주세요.",
+            requires_input=True,
+            pending_conditions=prior.model_copy(update=updates),
+        )
     updates["inherit"] = [field for field in intent.inherit if field not in updates]
     return intent.model_copy(update=updates)
 
@@ -374,12 +395,6 @@ def resolve(
         if isinstance(merged, SemanticResult):
             return merged
         intent = merged
-    elif intent.status == "CLARIFY":
-        # A legacy producer can return just a prompt. Literal calendar conditions
-        # belong to the user even when absent from the model's structured output.
-        literal = calendar_literal(request.question)
-        if intent.time_expression is None or intent.time_expression.kind != "inherit":
-            intent = intent.model_copy(update={"time_expression": literal})
     for rule_id in intent.applied_rules:
         rule = catalog.rules.get(rule_id)
         if rule is None or rule.executor != "llm" or rule.status != "active":
@@ -417,7 +432,11 @@ def resolve(
     if result.status == "RESOLVED":
         # Downstream CLARIFY may reject the candidate. Carry only grounded period
         # evidence and already established dialogue slots, never copy the candidate IR.
-        saved = pending.conditions.model_copy() if pending else IntentConditions()
+        saved = (
+            pending.conditions.model_copy(update={"needs_metric_confirmation": False})
+            if pending
+            else IntentConditions()
+        )
         literal = calendar_literal(request.question, saved.time_expression)
         if literal or pending:
             saved = saved.model_copy(

@@ -41,7 +41,7 @@ TimeExpression = (
 InheritedField = Literal["metrics", "dimensions", "group_by", "role", "time_dimension"]
 
 
-class IntentConditions(Model):
+class IntentSlots(Model):
     """Explicit logical conditions, possibly incomplete; never an executable IR."""
 
     metrics: list[str] = Field(default_factory=list)
@@ -52,7 +52,13 @@ class IntentConditions(Model):
     time_dimension: str | None = None
 
 
-class InterpretedIntent(IntentConditions):
+class IntentConditions(IntentSlots):
+    """Checkpoint-only evidence requirement, outside the model output schema."""
+
+    needs_metric_confirmation: bool = False
+
+
+class InterpretedIntent(IntentSlots):
     status: Literal["RESOLVED", "CLARIFY", "BLOCK", "ABSTAIN"]
     requires_input: bool = False
     clarify_options: list[str] = Field(default_factory=list)

@@ -28,7 +28,9 @@ class ClarificationPrompt(Model):
             option = self.options[0]
             return (
                 option
-                if re.search(_VALUE, option) and not _OPEN_QUESTION.search(option)
+                if re.search(_VALUE, option)
+                and not _OPEN_QUESTION.search(self.message)
+                and not _OPEN_QUESTION.search(option)
                 else None
             )
         sentences = [
@@ -134,7 +136,9 @@ _PROPOSAL = re.compile(
     _VALUE
     + r"(?:\s*기준)?(?:으?로|을|를|만|가|이)?\s*(?:조회|집계|확인)?\s*(?:할까요|볼까요|맞나요|맞습니까|인가요)\s*[?？.]?$"
 )
-_OPEN_QUESTION = re.compile(r"어느|어떤|언제|무엇|뭐|몇|또는|아니면|혹은|중에서|중에")
+_OPEN_QUESTION = re.compile(
+    r"어느|어떤|언제|무엇|뭐|몇|또는|아니면|혹은|중에서|중에|\s중\b|[/／|,·]|이?거나|[과와]\s"
+)
 _DATE = re.compile(
     r"(?<![0-9])([0-9]{4})(?:\s*년(?:\s*([0-9]{1,2})\s*월)?|[-.]([0-9]{2})(?![-.0-9]))"
 )

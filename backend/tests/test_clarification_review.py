@@ -266,3 +266,69 @@ def test_policy_hit_context_is_withheld_during_free_reply_classification():
     assert d.requests[-1]["pending_clarification"]["prompt"]["message"] == ""
     assert not d.requests[-1]["pending_clarification"]["exchanges"]
     d.engine.run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "period,start,end",
+    [
+        ("2018년", "2018-01", "2018-12"),
+        ("2018년 7월", "2018-07", "2018-07"),
+    ],
+)
+def test_explicit_period_precedes_model_inheritance(period, start, end):
+    d = Dialogue(CLAIM, dict(PAYMENT, time_expression={"kind": "inherit"}), ACCEPT)
+    d.ask("2019년 청구 건수는?")
+    assert d.ask(f"{period} 직접 수령액은?").status == "CLARIFY"
+    assert d.ask("네").status == "ANSWER"
+    actual = d.engine.run.call_args.args[0].period
+    assert (actual.start, actual.end) == (start, end)
+    assert d.engine.run.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "question,metric,expected",
+    [
+        ("청구 건수는?", "claim_count", "ANSWER"),
+        ("사고 몇 건이야?", "accident_count", "ANSWER"),
+        ("집계해 줘", "claim_count", "CLARIFY"),
+    ],
+)
+def test_unconfirmed_initial_metric(question, metric, expected):
+    wrong = "accident_count" if metric == "claim_count" else "claim_count"
+    initial = {"status": "CLARIFY", "clarification": "기간을 알려주세요.", "metrics": [wrong]}
+    d = Dialogue(initial, dict(ACCEPT, metrics=[metric], time_expression=year(2018)))
+    assert d.ask(question).status == "CLARIFY"
+    assert d.ask("2018년").status == expected
+    if expected == "ANSWER":
+        assert d.engine.run.call_count == 1
+        assert d.engine.run.call_args.args[0].metrics == [metric]
+    else:
+        d.engine.run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "prompt,options",
+    [
+        ("어느 기준인가요?", ["사고월 / 지급월"]),
+        ("기준을 선택해 주세요.", ["사고월 또는 지급월"]),
+        ("사고월 / 지급월 기준으로 조회할까요?", []),
+    ],
+)
+def test_assent_to_embedded_alternatives(prompt, options):
+    d = Dialogue(dict(PAYMENT, clarification=prompt, clarify_options=options), ACCEPT)
+    d.ask("2018년 지급액 합계는?")
+    assert d.ask("네").status == "CLARIFY"
+    d.engine.run.assert_not_called()
+
+
+def test_metric_clarification_keeps_the_period_already_supplied():
+    initial = {"status": "CLARIFY", "clarification": "어느 기간인가요?", "metrics": ["claim_count"]}
+    d = Dialogue(
+        initial, dict(ACCEPT, metrics=["accident_count"]), dict(ACCEPT, metrics=["claim_count"])
+    )
+    d.ask("집계해 줘")
+    assert d.ask("2018년").status == "CLARIFY"
+    d.engine.run.assert_not_called()
+    assert d.ask("청구 건수").status == "ANSWER"
+    ir = d.engine.run.call_args.args[0]
+    assert (ir.metrics, ir.period.start) == (["claim_count"], "2018-01")
