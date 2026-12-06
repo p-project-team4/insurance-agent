@@ -60,11 +60,13 @@ def _first_hit(rules: list[Rule], question: str) -> Decision:
 # "바꿔 줘"·"삭제해 줘"는 데이터를 고치라는 뜻도, 조회 조건을 바꾸라는 뜻도 된다(#41).
 # 문장 전체의 단서가 아니라 동사마다 '무엇을 바꾸는지'를 본다.
 #   1) 문장 어디에든 데이터 단서(금액 "원", 기록, 데이터, "이 지급" 같은 특정 건 지칭)가 있으면 차단
-#   2) 동사가 속한 절(쉼표·"하고"·"~고" 앞까지)에서 바꾸는 대상(을/를/은/는/도가 붙은 말)을 찾는다
-#      - 대상이 데이터 칸(지급일, 상태, 역할 등)이면 차단. 단, 절이 "조회 조건에서"로
-#        시작 범위를 밝혔으면 그 칸은 조회 조건으로 본다
+#   2) 동사가 속한 절("~하고", "~한 뒤" 앞까지, 쉼표로는 나누지 않음)에서
+#      바꾸는 대상(을/를/은/는/도가 붙은 말)을 찾는다
+#      - 대상이 데이터 칸(지급일, 상태, 역할 등)이면 차단. 단, "조회 조건에서" 바로 뒤에 온
+#        칸 이름은 조회 조건으로 본다
 #      - 대상이 조회 조건 말(기준, 기간, 필터, 합계, 건수 등)이면 통과
-#      - 대상이 없으면 "~기준으로", "~별로", "~건수로", "A 대신 B로"처럼 조회 방식으로 바꾸는 말이 있어야 통과
+#      - 대상이 없으면 "~기준으로", "~별로", "~건수로", "A 대신 B로"처럼
+#        조회 방식으로 바꾸는 말이 있어야 통과
 #   3) 동사가 여러 개면 모두 통과해야 통과. 하나라도 애매하면 기존처럼 차단(애매하면 차단)
 # 조사 앞뒤 띄어쓰기는 판정에 영향을 주지 않는다("지급일은2020년" == "지급일은 2020년").
 DATA_VALUE_HINTS = _rx(
@@ -85,20 +87,31 @@ CONDITION_WORDS = (
     r"|(월|연도|년도|연|분기|역할|사고|청구|지급월|사고월)\s*별"
     r"|(조회|검색)\s*(범위|대상))"
 )
-_OBJECT_PARTICLE = r"\s*(을|를|은|는|도)(?![가-힣])"
+# 조사 뒤에 값을 붙여 써도("역할을피해자로") 같은 판정이 되도록 뒤쪽 글자는 보지 않는다.
+_OBJECT_PARTICLE = r"\s*(을|를|은|는|도)"
 DATA_OBJECT = re.compile(DATA_FIELDS + _OBJECT_PARTICLE)
 CONDITION_OBJECT = re.compile(CONDITION_WORDS + _OBJECT_PARTICLE)
 # 조사 없이 동사 바로 앞에 온 조건 말: "기간 조건 삭제", "필터 지워 줘"
 CONDITION_BEFORE_VERB = re.compile(CONDITION_WORDS + r"\s*$")
 # 대상 없이 조회 방식만 말한 경우: "지급월 기준으로", "월별로", "청구 건수로", "A 대신 B로"
 CONDITION_DESTINATION = _rx(
-    CONDITION_WORDS + r"\s*(으로|로)(?![가-힣])",
-    r"대신\s*\S+(\s+\S+)?\s*(으로|로)(?![가-힣])",
+    CONDITION_WORDS + r"\s*(으로|로)(도)?(?![가-힣])",
+    r"대신\s*\S+(\s+\S+)?\s*(으로|로)(도)?(?![가-힣])",
 )
-# 이 범위를 밝힌 절에서는 데이터 칸 이름도 조회 조건을 가리킨다: "조회 조건에서 역할을 피해자로"
-CONDITION_SCOPE = _rx(r"(조회|검색)?\s*(조건|기준|필터)\s*(에서|중에서|중|의)(?![가-힣])")
-# 절 나누기: 쉼표·마침표, "그리고", "~하고 ", "~고 "(바꾸고, 유지하고, 말고)
-CLAUSE_BREAK = re.compile(r"[,.;!?\n]|그리고|(?<=[가-힣])고(?=\s)")
+# "조회 조건에서" 바로 뒤에 온 데이터 칸 이름만 조회 조건으로 본다: "조회 조건에서 역할을 피해자로",
+# "조회 조건에서 사고 날짜를". "조회 조건에서 찾은 지급의 상태를"처럼 사이에 다른 말이 끼면
+# 조회한 기록의 값을 바꾸는 뜻일 수 있어 데이터 변경으로 본다.
+SCOPED_DATA_OBJECT = re.compile(
+    r"(조회|검색)?\s*(조건|기준|필터)\s*(에서|중에서|중의|중)\s*((사고|지급|청구)\s*)?"
+    + DATA_FIELDS
+    + _OBJECT_PARTICLE
+)
+# 절 나누기: 마침표 등, "그리고", 연결 어미 "~고 "(바꾸고, 유지하고, 두고, 말고, 지우고),
+# "~한 뒤/다음/후". 쉼표로는 나누지 않는다("상태를 승인으로, 기준을 월별로 변경해 줘"는 두 대상이
+# 한 동사를 같이 쓰므로 함께 검사한다). "사고 날짜"의 "고"처럼 명사 끝 "고"에서는 나누지 않는다.
+CLAUSE_BREAK = re.compile(
+    r"[.;!?\n]|그리고|(하|꾸|두|말|주|우|애|치|되|않|했|았|었)고(?=\s)|\s(뒤|다음|후)(?=\s|$)"
+)
 
 CHANGE_VERBS = _rx(r"고쳐\s*줘", r"수정해", r"바꿔\s*줘", r"변경해")
 DELETE_VERBS = _rx(r"지워\s*줘", r"삭제", r"없애\s*줘")
@@ -111,14 +124,13 @@ def _clause_before(question: str, verb_start: int) -> str:
 
 
 def _clause_changes_condition(clause: str) -> bool:
-    scoped = bool(CONDITION_SCOPE.search(clause))
-    if DATA_OBJECT.search(clause) and not scoped:
+    scoped = bool(SCOPED_DATA_OBJECT.search(clause))
+    rest = SCOPED_DATA_OBJECT.sub(" ", clause)
+    if DATA_OBJECT.search(rest):
         return False
-    if CONDITION_OBJECT.search(clause) or CONDITION_BEFORE_VERB.search(clause.rstrip()):
+    if scoped or CONDITION_OBJECT.search(rest) or CONDITION_BEFORE_VERB.search(rest.rstrip()):
         return True
-    if scoped and DATA_OBJECT.search(clause):
-        return True
-    return bool(CONDITION_DESTINATION.search(clause))
+    return bool(CONDITION_DESTINATION.search(rest))
 
 
 def _only_changes_query_condition(question: str, verbs: re.Pattern[str]) -> bool:
