@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
 # EngineResult·EngineStatus는 공용 계약(insurance_common)에 있다. 여기서 다시 내보낸다.
-from insurance_common import QueryIR
+from insurance_common import Period, QueryIR
 from insurance_common.contracts import (
     EmptyReason,
     EngineResult,
@@ -42,6 +42,8 @@ from insurance_common.contracts import (
     Scope,
     Status,
 )
+from semantic_layer.clarification import PendingClarification
+from semantic_layer.intent import IntentConditions
 
 from query_service.contracts import SemanticEvidence
 
@@ -105,6 +107,9 @@ class Interpretation:
 
     attempted_ir: QueryIR | None = None
     semantic: SemanticEvidence | None = None
+    requires_input: bool = False
+    pending_conditions: IntentConditions | None = None
+    starts_new_question: bool = False
 
     def __post_init__(self) -> None:
         # 문자열("RESOLVED", "CLARIFY" 등)로 받아도 enum으로 맞춘다
@@ -148,6 +153,8 @@ class Guard(Protocol):
 
 
 class ScopeChecker(Protocol):
+    def check_period(self, period: Period) -> Decision: ...
+
     def check(self, question: str, target: str | None, history: list[dict]) -> Decision: ...
 
 
@@ -159,6 +166,7 @@ class QueryInterpreter(Protocol):
     """질문을 Query IR로 해석한다 (시맨틱 레이어 자리).
 
     previous_ir 는 같은 세션에서 마지막으로 답한(ANSWER) 턴의 IR이다 (후속 질문 맥락, 없으면 None).
+    pending_clarification이 있으면 그 대상의 미결 질문을 해석하며 previous_ir는 비워 둔다.
     attempted_ir는 이번 턴의 직전 실패 IR이며, IR 생성에 실패하면 None이다.
     feedback은 이번 턴에서 누적한 실패 사유다.
     """
@@ -171,6 +179,7 @@ class QueryInterpreter(Protocol):
         previous_ir: QueryIR | None,
         feedback: list[str],
         attempted_ir: QueryIR | None = None,
+        pending_clarification: PendingClarification | None = None,
     ) -> Interpretation: ...
 
 
@@ -182,7 +191,12 @@ class QueryJudge(Protocol):
     """
 
     def check(
-        self, question: str, query_ir: QueryIR, previous_ir: QueryIR | None = None
+        self,
+        question: str,
+        query_ir: QueryIR,
+        previous_ir: QueryIR | None = None,
+        *,
+        confirmed_context: list[str] | None = None,
     ) -> JudgeDecision: ...
 
 

@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from semantic_layer import SemanticRequest, SemanticResult, resolve
+from semantic_layer.clarification import PendingClarification
 from semantic_layer.service import INSURANCE_CATALOG, Interpreter
 
 from query_service import config
@@ -34,6 +36,7 @@ def to_interpretation(result: SemanticResult) -> Interpretation:
     if result.status == InternalStatus.RESOLVED:
         return Interpretation(
             status=InternalStatus.RESOLVED, query_ir=result.query_ir,
+            pending_conditions=result.pending_conditions,
             applied_rules=list(result.applied_rules), semantic=evidence,
         )
     if result.status == InternalStatus.RETRY:
@@ -48,6 +51,9 @@ def to_interpretation(result: SemanticResult) -> Interpretation:
         message=message,
         applied_rules=list(result.applied_rules),
         semantic=evidence,
+        pending_conditions=result.pending_conditions,
+        clarify_options=result.clarify_options,
+        requires_input=result.requires_input,
     )
 
 
@@ -73,6 +79,7 @@ class SemanticLayerInterpreter:
         previous_ir: QueryIR | None,
         feedback: list[str],
         attempted_ir: QueryIR | None = None,
+        pending_clarification: PendingClarification | None = None,
     ) -> Interpretation:
         if not target:
             return Interpretation(
@@ -85,8 +92,11 @@ class SemanticLayerInterpreter:
             target_id=target,
             data_reference_month=self.data_reference_month,
             previous_ir=previous_ir,
+            pending_clarification=pending_clarification,
             attempted_ir=attempted_ir,
             feedback=feedback,
         )
-        result = resolve(request, self.interpreter, catalog_dir=self.catalog_dir)
-        return to_interpretation(result)
+        result = resolve(
+            request, self.interpreter, catalog_dir=self.catalog_dir, defer_new_question=True
+        )
+        return replace(to_interpretation(result), starts_new_question=result.starts_new_question)

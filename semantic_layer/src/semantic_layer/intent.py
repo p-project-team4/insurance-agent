@@ -2,9 +2,12 @@
 
 from typing import Literal, Self
 
-from pydantic import Field, model_validator
+from insurance_common import Month
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
 
-from .models import Model, Month
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
 
 class MonthRange(Model):
@@ -38,30 +41,61 @@ TimeExpression = (
 InheritedField = Literal["metrics", "dimensions", "group_by", "role", "time_dimension"]
 
 
-class InterpretedIntent(Model):
-    status: Literal["RESOLVED", "CLARIFY", "BLOCK", "ABSTAIN"]
+class IntentSlots(Model):
+    """Explicit logical conditions, possibly incomplete; never an executable IR."""
+
     metrics: list[str] = Field(default_factory=list)
     dimensions: list[str] = Field(default_factory=list)
     group_by: list[str] = Field(default_factory=list)
     role: Literal["insured", "victim"] | None = None
-    inherit: list[InheritedField] = Field(default_factory=list)
     time_expression: TimeExpression | None = None
     time_dimension: str | None = None
+
+
+class IntentConditions(IntentSlots):
+    """Checkpoint-only evidence requirement, outside the model output schema."""
+
+    needs_metric_confirmation: bool = False
+    metric_evidence_start: int = Field(default=0, ge=0)
+
+
+class InterpretedIntent(IntentSlots):
+    status: Literal["RESOLVED", "CLARIFY", "BLOCK", "ABSTAIN"]
+    requires_input: bool = False
+    clarify_options: list[str] = Field(default_factory=list)
+    changed_conditions: list[InheritedField | Literal["time_expression"]] = Field(
+        default_factory=list
+    )
+    pending_action: Literal["continue", "new_question", "cancel"] | None = None
+    inherit: list[InheritedField] = Field(default_factory=list)
     target_change: bool = False
     clarification: str | None = None
     reason: str | None = None
     applied_rules: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def validate_outcome(self) -> Self:
+    def validate_outcome(self, info: ValidationInfo) -> Self:
+        if self.clarify_options and self.status != "CLARIFY":
+            raise ValueError("선택지는 CLARIFY에만 포함할 수 있습니다.")
         if self.status == "RESOLVED":
             if self.reason is not None or self.clarification is not None:
                 raise ValueError("정상 해석에 중단 사유나 재질문을 담을 수 없습니다.")
-            if any(getattr(self, field) for field in self.inherit):
-                raise ValueError("명시한 조건을 동시에 계승할 수 없습니다.")
+            repeated = [field for field in self.inherit if getattr(self, field)]
+            if repeated:
+                confirmed = info.context
+                if (
+                    not isinstance(confirmed, IntentConditions)
+                    or self.pending_action not in (None, "continue")
+                    or any(getattr(self, f) != getattr(confirmed, f) for f in repeated)
+                ):
+                    raise ValueError("명시한 조건을 동시에 계승할 수 없습니다.")
+                # Only an exact restatement of a confirmed pending value is redundant.
+                self.inherit = [
+                    field for field in self.inherit if field not in repeated
+                ]
             return self
 
-        if any(
+        if self.status != "CLARIFY" and any(
             (
                 self.metrics,
                 self.dimensions,

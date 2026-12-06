@@ -73,10 +73,18 @@ def test_executes_through_engine_run() -> None:
     assert r.elapsed_ms is not None
 
 
-def test_zero_count_marks_no_match() -> None:
-    r = Nl2SqlEngineAdapter(FakeExecutor(rows=[(0,)])).run(ir(), SCOPE)
+def test_zero_rows_marks_no_match_and_shows_zero() -> None:
+    r = Nl2SqlEngineAdapter(FakeExecutor(rows=[])).run(ir(), SCOPE)
     assert r.status is EngineStatus.EXECUTED
     assert r.empty_reason == "NO_MATCH"
+    assert r.rows == [[0]]
+
+
+def test_row_with_zero_value_is_real_zero() -> None:
+    r = Nl2SqlEngineAdapter(FakeExecutor(rows=[(0,)])).run(ir(), SCOPE)
+    assert r.status is EngineStatus.EXECUTED
+    assert r.empty_reason is None
+    assert r.rows == [[0]]
 
 
 def test_out_of_range_abstains_without_executing() -> None:
@@ -163,6 +171,7 @@ def test_engine_defaults_to_mock(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_engine_nl2sql_uses_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(wiring.ENGINE_ENV, "nl2sql")
+    monkeypatch.setenv(wiring.ALLOW_MOCK_SCOPE_ENV, "true")  # 모의DB 확인용 허용
     monkeypatch.setenv("POSTGRES_READONLY_PASSWORD", "test-only")  # 접속은 하지 않는다
     from nl2sql_core.config import get_settings
 
@@ -177,3 +186,90 @@ def test_unknown_engine_kind(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(wiring.ENGINE_ENV, "oracle")
     with pytest.raises(ValueError):
         wiring.default_components()
+
+
+# ---------------------------------------------------------------- 허용 범위 안전장치 (#43)
+def test_nl2sql_with_mock_scope_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    """실제 엔진 + 요청 target을 그대로 쓰는 MockTargetScope면 서버를 띄우지 않는다."""
+    monkeypatch.setenv(wiring.ENGINE_ENV, "nl2sql")
+    monkeypatch.delenv(wiring.ALLOW_MOCK_SCOPE_ENV, raising=False)
+    with pytest.raises(RuntimeError, match=wiring.ALLOW_MOCK_SCOPE_ENV):
+        wiring.default_components()
+
+
+@pytest.mark.parametrize("value", ["false", "1", "yes", ""])
+def test_allow_mock_scope_needs_exact_true(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv(wiring.ENGINE_ENV, "nl2sql")
+    monkeypatch.setenv(wiring.ALLOW_MOCK_SCOPE_ENV, value)
+    with pytest.raises(RuntimeError):
+        wiring.default_components()
+
+
+def test_mock_engine_with_mock_scope_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(wiring.ENGINE_ENV, raising=False)
+    monkeypatch.delenv(wiring.ALLOW_MOCK_SCOPE_ENV, raising=False)
+    wiring.default_components()  # 오류 없음
+
+
+def test_nl2sql_with_real_scope_resolver_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """실제 TargetScopeResolver로 바꾸면 허용 설정 없이도 통과한다."""
+
+    class AssignedScope:
+        def resolve(self, target):
+            return SCOPE
+
+    monkeypatch.delenv(wiring.ALLOW_MOCK_SCOPE_ENV, raising=False)
+    wiring.check_scope_safety(AssignedScope())  # 오류 없음
+
+
+# ---------------------------------------------------------------- 직접 조립 경로 (#51 리뷰)
+def _real_db_adapter(monkeypatch: pytest.MonkeyPatch) -> Nl2SqlEngineAdapter:
+    """실제 엔진 실행기(PostgresExecutor)를 쓰는 어댑터. 만들 때 접속은 하지 않는다."""
+    monkeypatch.setenv("POSTGRES_READONLY_PASSWORD", "test-only")
+    from nl2sql_core.config import get_settings
+
+    get_settings.cache_clear()
+    adapter = Nl2SqlEngineAdapter()
+    get_settings.cache_clear()
+    return adapter
+
+
+def test_direct_assembly_with_real_engine_and_mock_scope_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """QueryService(components)로 직접 조립해도 실제 엔진 + MockTargetScope는 막는다."""
+    monkeypatch.delenv(wiring.ALLOW_MOCK_SCOPE_ENV, raising=False)
+    c = mock_components()
+    c.engine = _real_db_adapter(monkeypatch)
+    assert c.engine.uses_real_db is True
+    with pytest.raises(RuntimeError, match=wiring.ALLOW_MOCK_SCOPE_ENV):
+        QueryService(c)
+
+
+def test_direct_assembly_allowed_with_explicit_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(wiring.ALLOW_MOCK_SCOPE_ENV, "true")
+    c = mock_components()
+    c.engine = _real_db_adapter(monkeypatch)
+    QueryService(c)  # 오류 없음
+
+
+def test_direct_assembly_with_real_scope_resolver_is_allowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class AssignedScope:
+        def resolve(self, target):
+            return SCOPE
+
+    monkeypatch.delenv(wiring.ALLOW_MOCK_SCOPE_ENV, raising=False)
+    c = mock_components()
+    c.engine = _real_db_adapter(monkeypatch)
+    c.target_scope = AssignedScope()
+    QueryService(c)  # 오류 없음
+
+
+def test_fake_executor_injection_still_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """테스트용 가짜 실행기는 실제 DB가 아니므로 허용 설정 없이 조립된다."""
+    monkeypatch.delenv(wiring.ALLOW_MOCK_SCOPE_ENV, raising=False)
+    adapter = Nl2SqlEngineAdapter(FakeExecutor(rows=[(1,)]))
+    assert adapter.uses_real_db is False
+    service_with(FakeExecutor(rows=[(1,)]))  # 오류 없음

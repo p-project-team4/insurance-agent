@@ -20,19 +20,27 @@ QUERY_SERVICE_JUDGE  (LLM Judge: SQL 생성 전 IR 의미 검증, #26)
            해석기도 claude 여야 한다 (해석기는 로컬인데 Judge만 질문을 밖으로 보내지 않게).
 
 두 값은 따로 고른다. 예: 해석은 mock(고정 IR) + 엔진은 nl2sql 로 Backend → Engine → DB 연결만 확인.
+
+QUERY_SERVICE_ALLOW_MOCK_SCOPE  (허용 범위 안전장치, #43)
+    실제 허용 범위 모듈이 없어서 nl2sql 엔진은 MockTargetScope(요청 target을 그대로 허용)와
+    함께 쓰인다. 이 조합은 아무 대상자나 조회할 수 있으므로 기본으로 서버 시작을 막는다.
+    모의DB 확인용으로만 true 로 명시해 허용한다.
+    default_components()뿐 아니라 QueryService(components)로 직접 조립할 때도
+    check_components_safety()로 같은 검사를 한다.
 """
 
 from __future__ import annotations
 
 import os
 
-from query_service.mocks import mock_components
-from query_service.ports import Components
+from query_service.mocks import MockTargetScope, mock_components
+from query_service.ports import Components, TargetScopeResolver
 
 INTERPRETER_ENV = "QUERY_SERVICE_INTERPRETER"
 JUDGE_ENV = "QUERY_SERVICE_JUDGE"
 JUDGE_MODEL_ENVS = ("QUERY_SERVICE_JUDGE_MODEL", "QUERY_SERVICE_CLAUDE_MODEL", "ANTHROPIC_MODEL")
 ENGINE_ENV = "QUERY_SERVICE_ENGINE"
+ALLOW_MOCK_SCOPE_ENV = "QUERY_SERVICE_ALLOW_MOCK_SCOPE"
 MODEL_ENVS = ("QUERY_SERVICE_CLAUDE_MODEL", "ANTHROPIC_MODEL")
 
 
@@ -82,6 +90,32 @@ def default_components() -> Components:
     if _choice(ENGINE_ENV, ("mock", "nl2sql")) == "nl2sql":
         from query_service.adapters.nl2sql import Nl2SqlEngineAdapter
 
+        check_scope_safety(components.target_scope)  # DB 설정을 읽기 전에 먼저 막는다
         components.engine = Nl2SqlEngineAdapter()
 
     return components
+
+
+def check_components_safety(components: Components) -> None:
+    """조립 방법과 관계없이 실제 DB에 붙는 엔진이면 허용 범위 안전장치를 적용한다 (#43).
+
+    QueryService가 만들어질 때 항상 부른다. 엔진이 uses_real_db=True를 밝힌 경우만 검사하므로
+    테스트에서 가짜 실행기나 mock 엔진을 넣는 조립은 그대로 동작한다.
+    """
+    if getattr(components.engine, "uses_real_db", False):
+        check_scope_safety(components.target_scope)
+
+
+def check_scope_safety(target_scope: TargetScopeResolver) -> None:
+    """실제 엔진(nl2sql)에 mock 허용 범위를 붙이려 하면 서버를 띄우지 않는다 (#43).
+
+    MockTargetScope는 요청의 target을 그대로 허용 범위로 만든다. 엔진의 'subject ∈ 허용 범위'
+    검사가 요청 값끼리 비교하게 되어, 실제 DB에서 아무 대상자나 조회할 수 있다.
+    실제 TargetScopeResolver(담당자 → 배정 대상자)가 생기기 전까지는 모의DB 확인용으로
+    QUERY_SERVICE_ALLOW_MOCK_SCOPE=true 를 명시했을 때만 허용한다.
+    """
+    if isinstance(target_scope, MockTargetScope) and os.getenv(ALLOW_MOCK_SCOPE_ENV) != "true":
+        raise RuntimeError(
+            f"{ENGINE_ENV}=nl2sql 에서는 요청 target을 그대로 허용하는 MockTargetScope를 쓸 수 "
+            f"없습니다. 모의DB 확인용이면 {ALLOW_MOCK_SCOPE_ENV}=true 로 명시하세요."
+        )

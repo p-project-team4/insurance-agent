@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from semantic_layer import QueryIR, SemanticRequest, resolve
-from semantic_layer.claude import claude_interpreter
+from semantic_layer.claude import _ClaudeIntent, claude_interpreter
 from semantic_layer.demo import SAMPLE, mock_interpreter
 from semantic_layer.intent import InterpretedIntent
 from semantic_layer.prompt import build_prompt
@@ -31,6 +31,27 @@ INSURANCE_SAMPLE = SemanticRequest(
 )
 
 
+def wire_json(**intent):
+    values = InterpretedIntent(**intent).model_dump()
+    period = values.pop("time_expression") or {}
+    return json.dumps(
+        {
+            **{key: "" if value is None else value for key, value in values.items()},
+            "time_expression": dict(
+                {
+                    "kind": "",
+                    "start": "",
+                    "end": "",
+                    "month": "",
+                    "year": 0,
+                    "value": 0,
+                },
+                **period,
+            ),
+        }
+    )
+
+
 @pytest.mark.parametrize(
     "catalog,request_data,intent",
     [
@@ -51,7 +72,7 @@ def test_structured_call(catalog, request_data, intent):
     client = Mock()
     client.messages.create.return_value = SimpleNamespace(
         stop_reason="end_turn",
-        content=[SimpleNamespace(type="text", text=intent.model_dump_json())],
+        content=[SimpleNamespace(type="text", text=wire_json(**intent.model_dump()))],
     )
     result = resolve(
         request_data,
@@ -62,6 +83,17 @@ def test_structured_call(catalog, request_data, intent):
     args = client.messages.create.call_args.kwargs
     assert args["model"] == "test-model"
     assert args["output_config"]["format"]["type"] == "json_schema"
+    items = args["output_config"]["format"]["schema"]["properties"]["applied_rules"][
+        "items"
+    ]
+    expected_ids = sorted(
+        key
+        for key, rule in load_catalog(catalog).rules.items()
+        if rule.type == "semantic" and rule.status == "active"
+    )
+    assert items == {"type": "string", "enum": expected_ids}
+    assert {"period_required", "default_time_dimension"}.isdisjoint(items["enum"])
+    assert json.dumps(expected_ids) in args["system"]
     assert type(args["system"]) is str
     assert "<CATALOG>" in args["system"]
     payload = json.loads(args["messages"][0]["content"])
@@ -177,7 +209,7 @@ def test_dynamic_follow_up_and_retry_pass_only_logical_context():
         stop_reason="end_turn",
         content=[
             SimpleNamespace(
-                type="text", text='{"status":"ABSTAIN","reason":"모의 중단"}'
+                type="text", text=wire_json(status="ABSTAIN", reason="모의 중단")
             )
         ],
     )
@@ -268,8 +300,11 @@ def test_same_question_with_different_selected_target(claude_sdk):
         content=[
             SimpleNamespace(
                 type="text",
-                text='{"status":"RESOLVED","metrics":["claim_count"],'
-                '"time_expression":{"kind":"year","year":2019}}',
+                text=wire_json(
+                    status="RESOLVED",
+                    metrics=["claim_count"],
+                    time_expression={"kind": "year", "year": 2019},
+                ),
             )
         ],
     )
@@ -293,12 +328,10 @@ def test_same_question_with_different_selected_target(claude_sdk):
     [
         (
             "end_turn",
-            json.dumps(
-                {
-                    "status": "RESOLVED",
-                    "metrics": ["paid_amount_sum"],
-                    "time_expression": {"kind": "recent_months", "value": 6},
-                }
+            wire_json(
+                status="RESOLVED",
+                metrics=["paid_amount_sum"],
+                time_expression={"kind": "recent_months", "value": 6},
             ),
             "RESOLVED",
         ),
@@ -314,10 +347,20 @@ def test_sdk_checks_stop_before_validating_structured_response(stop, body, expec
 
     def respond(request):
         schema_format = json.loads(request.content)["output_config"]["format"]
-        assert schema_format == {
-            "type": "json_schema",
-            "schema": anthropic.transform_schema(InterpretedIntent.model_json_schema()),
-        }
+        expected = anthropic.transform_schema(_ClaudeIntent.model_json_schema())
+        expected["properties"]["applied_rules"]["items"]["enum"] = load_catalog(
+            INSURANCE_CATALOG
+        ).active_semantic_rule_ids
+        assert schema_format == {"type": "json_schema", "schema": expected}
+        schema = schema_format["schema"]
+        period = schema["$defs"]["_ClaudePeriod"]
+        for obj in (schema, period):
+            assert set(obj["properties"]) == set(obj["required"])
+            assert obj["additionalProperties"] is False
+        encoded = json.dumps(schema)
+        assert '"anyOf"' not in encoded and '"oneOf"' not in encoded
+        assert "needs_metric_confirmation" not in encoded
+        assert "pending_clarification" not in encoded
         return httpx2.Response(
             200,
             json={
@@ -344,3 +387,88 @@ def test_sdk_checks_stop_before_validating_structured_response(stop, body, expec
     if expected == "RESOLVED":
         assert result.query_ir.period.start == "2020-01"
         assert result.query_ir.period.date_type == "payment_month"
+
+
+@pytest.mark.parametrize(
+    "period",
+    [
+        None,
+        {"kind": "range", "start": "2018-01", "end": "2018-03"},
+        {"kind": "year", "year": 2018},
+        {"kind": "month", "month": "2018-03"},
+        {"kind": "recent_months", "value": 6},
+        {"kind": "this_year"},
+        {"kind": "last_year"},
+        {"kind": "this_month"},
+        {"kind": "inherit"},
+    ],
+)
+def test_wire_period_preserves_domain_intent(period):
+    fields = {
+        "status": "CLARIFY",
+        "time_expression": period,
+        "clarification": "어느 월 기준인가요?",
+        "clarify_options": ["사고월", "지급월"],
+        "pending_action": "continue",
+        "changed_conditions": ["time_expression"],
+        "requires_input": True,
+    }
+    wire = _ClaudeIntent.model_validate_json(wire_json(**fields), strict=True)
+    assert wire.to_domain() == InterpretedIntent(**fields)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"time_expression": {"kind": "", "year": 2018}},
+        {"time_expression": {"kind": "year", "year": 0}},
+        {"time_expression": {"kind": "month", "month": "2018-13"}},
+        {"time_expression": {"kind": "year", "year": "2018"}},
+        {"time_expression": None},
+        {"status": "BLOCK", "reason": "합성 중단"},
+        {"status": "CLARIFY"},
+        {"clarify_options": ["사고월"]},
+        {"needs_metric_confirmation": True},
+    ],
+)
+@pytest.mark.usefixtures("claude_sdk")
+def test_invalid_wire_output_retries(overrides):
+    body = json.loads(wire_json(status="RESOLVED", metrics=["claim_count"]))
+    overrides = overrides.copy()
+    if isinstance(period := overrides.pop("time_expression", {}), dict):
+        body["time_expression"].update(period)
+    else:
+        body["time_expression"] = period
+    body.update(overrides)
+    client = Mock()
+    client.messages.create.return_value = SimpleNamespace(
+        stop_reason="end_turn",
+        content=[SimpleNamespace(type="text", text=json.dumps(body))],
+    )
+    result = resolve(
+        INSURANCE_SAMPLE,
+        claude_interpreter("fixture", mock_data_only=True, client=client),
+    )
+    assert result.status == "RETRY"
+    assert result.query_ir is None
+
+
+@pytest.mark.parametrize("python_rule", ["period_required", "default_time_dimension"])
+@pytest.mark.usefixtures("claude_sdk")
+def test_invalid_rule_from_nonconforming_client_still_retries(python_rule):
+    client = Mock()
+    body = wire_json(
+        status="RESOLVED",
+        metrics=["claim_count"],
+        time_expression={"kind": "year", "year": 2019},
+        applied_rules=[python_rule],
+    )
+    client.messages.create.return_value = SimpleNamespace(
+        stop_reason="end_turn", content=[SimpleNamespace(type="text", text=body)]
+    )
+    result = resolve(
+        INSURANCE_SAMPLE,
+        claude_interpreter("fixture", mock_data_only=True, client=client),
+    )
+    assert result.status == "RETRY"
+    assert result.query_ir is None

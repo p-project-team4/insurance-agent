@@ -53,6 +53,7 @@ def test_resolved_becomes_query_ir() -> None:
     assert result.semantic.time_basis
     assert fake.requests[0] == {
         "question": "청구 몇 건이야",
+        "pending_clarification": None,
         "target_id": "101",
         "data_reference_month": "2020-06",  # config.DATA_END
         "previous_ir": None,
@@ -173,8 +174,36 @@ def test_unknown_interpreter_kind(monkeypatch: pytest.MonkeyPatch) -> None:
         wiring.default_components()
 
 
-def test_mock_claude_follow_up_recovers_using_current_failure_and_last_answer():
+def wire_response(fields):
     from types import SimpleNamespace
+
+    period = {"kind": "", "start": "", "end": "", "month": "", "year": 0, "value": 0}
+    period.update(fields.get("time_expression", {}))
+    output = {
+        "status": "RESOLVED",
+        "metrics": [],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_dimension": "",
+        "requires_input": False,
+        "clarify_options": [],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": False,
+        "clarification": "",
+        "reason": "",
+        "applied_rules": [],
+        **fields,
+        "time_expression": period,
+    }
+    return SimpleNamespace(
+        stop_reason="end_turn", content=[SimpleNamespace(type="text", text=json.dumps(output))]
+    )
+
+
+def test_mock_claude_follow_up_recovers_using_current_failure_and_last_answer():
     from unittest.mock import Mock
 
     from semantic_layer.claude import claude_interpreter
@@ -193,15 +222,7 @@ def test_mock_claude_follow_up_recovers_using_current_failure_and_last_answer():
             "time_expression": {"kind": "inherit"},
         },
     ]
-    client.messages.create.side_effect = [
-        SimpleNamespace(
-            stop_reason="end_turn",
-            content=[
-                SimpleNamespace(type="text", text=json.dumps({"status": "RESOLVED", **fields}))
-            ],
-        )
-        for fields in intents
-    ]
+    client.messages.create.side_effect = [wire_response(fields) for fields in intents]
     components = mock_components()
     components.interpreter = SemanticLayerInterpreter(
         claude_interpreter("mock-model", mock_data_only=True, client=client)
@@ -266,3 +287,119 @@ def test_claude_refusal_does_not_retry_in_graph():
     assert response.status == "ABSTAIN" and response.reason_code == "ABSTAIN_SEMANTIC"
     assert len(calls) == 1
     assert response.table is None and response.evidence.query_ir is None
+
+
+@pytest.mark.parametrize("inherit", [["metrics", "role"], ["time_dimension"]])
+def test_pending_period_reply_through_claude_dto_and_engine(inherit):
+    from unittest.mock import Mock
+
+    from semantic_layer.claude import claude_interpreter
+
+    pytest.importorskip("anthropic")
+    client = Mock()
+    follow = {"metrics": ["claim_count"], "pending_action": "continue", "inherit": inherit}
+    if inherit == ["time_dimension"]:
+        follow["time_expression"] = {"kind": "year", "year": 2018}
+    client.messages.create.side_effect = [
+        wire_response(
+            {
+                "status": "CLARIFY",
+                "metrics": ["claim_count"],
+                "clarification": "어느 기간인가요?",
+                "requires_input": True,
+            }
+        ),
+        wire_response(follow),
+    ]
+    components = mock_components()
+    components.interpreter = SemanticLayerInterpreter(
+        claude_interpreter("fixture", mock_data_only=True, client=client)
+    )
+    engine = Mock(wraps=components.engine)
+    components.engine = engine
+    service = QueryService(components, max_retries=0)
+
+    def ask(q):
+        return service.ask(QueryRequest(session_id="period", target="101", question=q))
+
+    assert ask("청구 건수는?").status == "CLARIFY"
+    assert ask("네").status == "CLARIFY"
+    assert client.messages.create.call_count == 1
+    engine.run.assert_not_called()
+    assert ask("2018년").status == "ANSWER"
+    assert client.messages.create.call_count == 2
+    wire = json.loads(client.messages.create.call_args.kwargs["messages"][0]["content"])
+    assert wire["question"] == "2018년"
+    pending = wire["pending_clarification"]
+    assert pending["original_question"] == "청구 건수는?"
+    assert pending["conditions"]["metrics"] == ["claim_count"]
+    assert pending["conditions"]["time_expression"] is None
+    assert engine.run.call_count == 1
+    ir = engine.run.call_args.args[0]
+    assert (ir.metrics, ir.role, ir.period.start, ir.period.end, ir.period.date_type) == (
+        ["claim_count"],
+        None,
+        "2018-01",
+        "2018-12",
+        "accident_month",
+    )
+
+
+@pytest.mark.parametrize(
+    ("reply", "classification", "expected", "calls"),
+    [
+        ("2019년에 접수된 청구가 몇 건인지 집계해 줘", "new_question", "ANSWER", 3),
+        ("그대로 진행하고 기간만 2019년으로 해 줘", "continue", "BLOCK", 2),
+        ("2번", None, "BLOCK", 1),
+        ("fixture@example.invalid 세부 항목을 조회해 줘", None, "BLOCK", 1),
+    ],
+)
+def test_private_unselected_option_allows_only_a_clean_independent_query(
+    reply, classification, expected, calls
+):
+    from unittest.mock import Mock
+
+    from semantic_layer.claude import claude_interpreter
+
+    pytest.importorskip("anthropic")
+    client = Mock()
+    fixture = {"metrics": ["claim_count"], "time_expression": {"kind": "year", "year": 2019}}
+    client.messages.create.side_effect = [
+        wire_response({
+            "status": "CLARIFY",
+            "clarification": "어떤 항목인가요?",
+            "clarify_options": ["지급액 합계", "fixture@example.invalid"],
+        }),
+        wire_response(dict(fixture, pending_action=classification or "")),
+        wire_response(fixture),
+    ]
+    components = mock_components()
+    components.interpreter = SemanticLayerInterpreter(
+        claude_interpreter("fixture", mock_data_only=True, client=client)
+    )
+    engine = Mock(wraps=components.engine)
+    components.engine = engine
+    service = QueryService(components, max_retries=0)
+
+    def ask(question):
+        return service.ask(QueryRequest(session_id="privacy", target="101", question=question))
+
+    assert ask("직접 받은 보험금을 조회해 줘").status == "CLARIFY"
+    assert ask(reply).status == expected
+    assert client.messages.create.call_count == calls
+    payloads = [
+        call.kwargs["messages"][0]["content"] for call in client.messages.create.call_args_list
+    ]
+    assert all("fixture@example.invalid" not in payload for payload in payloads)
+    if calls > 1:
+        isolated = json.loads(payloads[1])
+        assert isolated["question"] == reply
+        assert isolated["pending_clarification"]["original_question"] == ""
+        assert isolated["pending_clarification"]["prompt"]["options"] == []
+    if expected == "ANSWER":
+        assert json.loads(payloads[2])["pending_clarification"] is None
+        engine.run.assert_called_once()
+        ir = engine.run.call_args.args[0]
+        assert (ir.metrics, ir.period.start) == (["claim_count"], "2019-01")
+    else:
+        engine.run.assert_not_called()

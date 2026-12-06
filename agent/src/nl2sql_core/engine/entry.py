@@ -12,7 +12,7 @@ from __future__ import annotations
 import time
 
 from nl2sql_core.contracts import EmptyReason, EngineResult, EngineStatus, QueryIR, Scope
-from nl2sql_core.engine.catalog import ACCD, PMNT, PMNTDTL
+from nl2sql_core.engine.catalog import ACCD, METRICS, PMNT, PMNTDTL
 from nl2sql_core.engine.compiler import CompiledQuery, compile_ir
 from nl2sql_core.engine.errors import (
     ABSTAIN_OUT_OF_RANGE,
@@ -27,6 +27,7 @@ from nl2sql_core.engine.precheck import precheck
 
 PARTIAL_RANGE_RULE = "요청 기간 중 데이터가 있는 구간만 집계"
 EMPTY_RULE = "조건에 맞는 행이 없어 0으로 표시"
+EMPTY_NULL_RULE = "조건에 맞는 행이 없어 합계를 비워 둠"
 
 _default: Executor | None = None
 
@@ -110,13 +111,18 @@ def run(ir: QueryIR, scope: Scope, *, executor: Executor | None = None) -> Engin
 
     rows = [list(r) for r in out.rows]
     empty: EmptyReason | None = None
-    aggregate = not ir.group_by and not ir.dimensions
     if not rows:
+        # 판단은 "DB 가 0줄을 줬는가" 하나뿐이다. 값이 0 이거나 NULL 이어도 행이 있으면 그대로 둔다.
         empty = EmptyReason.NO_MATCH
-    elif aggregate and len(rows) == 1 and all(v in (0, None) for v in rows[0]):
-        empty = EmptyReason.NO_MATCH
-        rows = [[0 for _ in rows[0]]]
-        rules.append(EMPTY_RULE)
+        if not ir.group_by and not ir.dimensions:
+            # 칸마다 지표 정의의 empty_value 로 채운다 (건수는 0, 지급액 합계는 None)
+            cols = list(out.columns) or list(q.columns)
+            vals = [METRICS[c].empty_value for c in cols]
+            rows = [vals]
+            if any(v is not None for v in vals):
+                rules.append(EMPTY_RULE)
+            if any(v is None for v in vals):
+                rules.append(EMPTY_NULL_RULE)
 
     return _result(
         EngineStatus.EXECUTED,

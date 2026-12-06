@@ -19,6 +19,7 @@ ENV_NAMES = [
     "POSTGRES_ADMIN_PASSWORD",
     "POSTGRES_READONLY_USER",
     "POSTGRES_READONLY_PASSWORD",
+    "DB_CONNECT_TIMEOUT_SECONDS",
     "QUERY_TIMEOUT_SECONDS",
     "QUERY_MAX_ROWS",
     "LLM_PROVIDER",
@@ -60,6 +61,7 @@ def test_defaults(required_env: None) -> None:
     assert s.postgres_admin_password.get_secret_value() == ADMIN_PW
     assert s.postgres_readonly_password.get_secret_value() == READER_PW
     assert s.query_timeout_seconds == 30
+    assert s.db_connect_timeout_seconds == 5
     assert s.query_max_rows == 10000
     assert s.llm_provider == "fake"
     assert s.llm_model is None
@@ -71,6 +73,7 @@ def test_env_overrides(required_env: None, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("POSTGRES_PORT", "6543")
     monkeypatch.setenv("QUERY_TIMEOUT_SECONDS", "5")
     monkeypatch.setenv("QUERY_MAX_ROWS", "100")
+    monkeypatch.setenv("DB_CONNECT_TIMEOUT_SECONDS", "2")
     monkeypatch.setenv("LLM_MODEL", "some-model")
     monkeypatch.setenv("LLM_API_KEY", "sk-test")
     s = make()
@@ -78,6 +81,7 @@ def test_env_overrides(required_env: None, monkeypatch: pytest.MonkeyPatch) -> N
     assert s.postgres_port == 6543
     assert s.query_timeout_seconds == 5
     assert s.query_max_rows == 100
+    assert s.db_connect_timeout_seconds == 2
     assert s.llm_model == "some-model"
     assert s.llm_api_key is not None
     assert s.llm_api_key.get_secret_value() == "sk-test"
@@ -124,7 +128,9 @@ def test_port_bounds_ok(required_env: None, monkeypatch: pytest.MonkeyPatch, por
     assert make().postgres_port == int(port)
 
 
-@pytest.mark.parametrize("name", ["QUERY_TIMEOUT_SECONDS", "QUERY_MAX_ROWS"])
+@pytest.mark.parametrize(
+    "name", ["QUERY_TIMEOUT_SECONDS", "QUERY_MAX_ROWS", "DB_CONNECT_TIMEOUT_SECONDS"]
+)
 @pytest.mark.parametrize("value", ["0", "-5"])
 def test_non_positive_query_limits_raise(
     required_env: None, monkeypatch: pytest.MonkeyPatch, name: str, value: str

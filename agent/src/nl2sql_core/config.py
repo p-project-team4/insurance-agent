@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     postgres_readonly_password: SecretStr
 
     # 쿼리 실행기 제한
+    db_connect_timeout_seconds: int = Field(default=5, gt=0)  # DB 접속 대기 제한(초)
     query_timeout_seconds: int = Field(default=30, gt=0)
     query_max_rows: int = Field(default=10000, gt=0)
 

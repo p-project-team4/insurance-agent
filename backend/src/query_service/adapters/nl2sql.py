@@ -57,6 +57,9 @@ class Nl2SqlEngineAdapter:
 
     def __init__(self, executor: Executor | None = None) -> None:
         self.executor = executor if executor is not None else readonly_executor()
+        # 엔진 패키지의 실행기(PostgresExecutor 등)면 실제 DB에 붙는다.
+        # 테스트용 가짜 실행기는 False라서 허용 범위 안전장치(#43)에 걸리지 않는다.
+        self.uses_real_db = type(self.executor).__module__.startswith("nl2sql_core")
 
     def run(self, ir: QueryIR, scope: Scope) -> EngineResult:
         from nl2sql_core.engine import run as engine_run

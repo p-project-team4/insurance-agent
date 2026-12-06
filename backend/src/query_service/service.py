@@ -25,7 +25,7 @@ from query_service.graph import build_graph, new_turn_state
 from query_service.graph.state import LOG_FIELDS
 from query_service.logging_config import AUDIT_LOGGER
 from query_service.ports import Components
-from query_service.wiring import default_components
+from query_service.wiring import check_components_safety, default_components
 
 audit_log = logging.getLogger(AUDIT_LOGGER)
 
@@ -40,8 +40,10 @@ class QueryService:
         max_retries: int | None = None,
     ) -> None:
         # enable_result_validation, max_retries를 안 주면 config.py 값을 쓴다.
+        components = components or default_components()  # 환경변수 QUERY_SERVICE_INTERPRETER·ENGINE
+        check_components_safety(components)  # 직접 조립한 components에도 같은 안전장치 (#43)
         self.graph = build_graph(
-            components or default_components(),  # 환경변수 QUERY_SERVICE_INTERPRETER·ENGINE
+            components,
             checkpointer,
             enable_result_validation=enable_result_validation,
             max_retries=max_retries,

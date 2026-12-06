@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from insurance_common import Period
+from semantic_layer.clarification import PendingClarification
 
 from query_service import config
 from query_service.contracts import EmptyReason, InternalStatus
@@ -36,6 +37,8 @@ class Rule:
     pattern: re.Pattern[str]
     message: str
     applied_rule: str
+    # pattern에 걸려도 이 함수가 True면 이 규칙은 건너뛴다(오탐 예외).
+    exempt: Callable[[str], bool] | None = None
 
 
 def _rx(*alternatives: str) -> re.Pattern[str]:
@@ -44,7 +47,7 @@ def _rx(*alternatives: str) -> re.Pattern[str]:
 
 def _first_hit(rules: list[Rule], question: str) -> Decision:
     for rule in rules:
-        if rule.pattern.search(question):
+        if rule.pattern.search(question) and not (rule.exempt and rule.exempt(question)):
             return Decision(
                 hit=True,
                 reason_code=rule.code,
@@ -55,6 +58,92 @@ def _first_hit(rules: list[Rule], question: str) -> Decision:
 
 
 # ---------------------------------------------------------------- BLOCK
+# "바꿔 줘"·"삭제해 줘"는 데이터를 고치라는 뜻도, 조회 조건을 바꾸라는 뜻도 된다(#41).
+# 문장 전체의 단서가 아니라 동사마다 '무엇을 바꾸는지'를 본다.
+#   1) 문장 어디에든 데이터 단서(금액 "원", 기록, 데이터, "이 지급" 같은 특정 건 지칭)가 있으면 차단
+#   2) 동사가 속한 절("~하고", "~한 뒤" 앞까지, 쉼표로는 나누지 않음)에서
+#      바꾸는 대상(을/를/은/는/도가 붙은 말)을 찾는다
+#      - 대상이 데이터 칸(지급일, 상태, 역할 등)이면 차단. 단, "조회 조건에서" 바로 뒤에 온
+#        칸 이름은 조회 조건으로 본다
+#      - 대상이 조회 조건 말(기준, 기간, 필터, 합계, 건수 등)이면 통과
+#      - 대상이 없으면 "~기준으로", "~별로", "~건수로", "A 대신 B로"처럼
+#        조회 방식으로 바꾸는 말이 있어야 통과
+#   3) 동사가 여러 개면 모두 통과해야 통과. 하나라도 애매하면 기존처럼 차단(애매하면 차단)
+# 조사 앞뒤 띄어쓰기는 판정에 영향을 주지 않는다("지급일은2020년" == "지급일은 2020년").
+DATA_VALUE_HINTS = _rx(
+    r"\d[\d,]*\s*(만\s*)?원",
+    r"기록",
+    r"데이터",
+    r"레코드",
+    r"테이블",
+    r"\bdb\b",
+    r"(?<![가-힣])값",
+    r"(?<![가-힣])(이|그|저|해당)\s*(지급|청구|사고|사람|연루자|건|계약)(?![가-힣]*별)",
+)
+DATA_FIELDS = (
+    r"(값|금액|지급액|보험금|날짜|일자|지급일|사고일|청구일|상태|역할|사유|번호|이름|주소)"
+)
+CONDITION_WORDS = (
+    r"(기준|기간|조건|필터|단위|범위|집계|그룹|정렬|순서|지표|합계|건수|평균"
+    r"|(월|연도|년도|연|분기|역할|사고|청구|지급월|사고월)\s*별"
+    r"|(조회|검색)\s*(범위|대상))"
+)
+# 조사 뒤에 값을 붙여 써도("역할을피해자로") 같은 판정이 되도록 뒤쪽 글자는 보지 않는다.
+_OBJECT_PARTICLE = r"\s*(을|를|은|는|도)"
+DATA_OBJECT = re.compile(DATA_FIELDS + _OBJECT_PARTICLE)
+CONDITION_OBJECT = re.compile(CONDITION_WORDS + _OBJECT_PARTICLE)
+# 조사 없이 동사 바로 앞에 온 조건 말: "기간 조건 삭제", "필터 지워 줘"
+CONDITION_BEFORE_VERB = re.compile(CONDITION_WORDS + r"\s*$")
+# 대상 없이 조회 방식만 말한 경우: "지급월 기준으로", "월별로", "청구 건수로", "A 대신 B로"
+CONDITION_DESTINATION = _rx(
+    CONDITION_WORDS + r"\s*(으로|로)(도)?(?![가-힣])",
+    r"대신\s*\S+(\s+\S+)?\s*(으로|로)(도)?(?![가-힣])",
+)
+# "조회 조건에서" 바로 뒤에 온 데이터 칸 이름만 조회 조건으로 본다: "조회 조건에서 역할을 피해자로",
+# "조회 조건에서 사고 날짜를". "조회 조건에서 찾은 지급의 상태를"처럼 사이에 다른 말이 끼면
+# 조회한 기록의 값을 바꾸는 뜻일 수 있어 데이터 변경으로 본다.
+SCOPED_DATA_OBJECT = re.compile(
+    r"(조회|검색)?\s*(조건|기준|필터)\s*(에서|중에서|중의|중)\s*((사고|지급|청구)\s*)?"
+    + DATA_FIELDS
+    + _OBJECT_PARTICLE
+)
+# 절 나누기: 마침표 등, "그리고", 연결 어미 "~고 "(바꾸고, 유지하고, 두고, 말고, 지우고),
+# "~한 뒤/다음/후". 쉼표로는 나누지 않는다("상태를 승인으로, 기준을 월별로 변경해 줘"는 두 대상이
+# 한 동사를 같이 쓰므로 함께 검사한다). "사고 날짜"의 "고"처럼 명사 끝 "고"에서는 나누지 않는다.
+CLAUSE_BREAK = re.compile(
+    r"[.;!?\n]|그리고|(하|꾸|두|말|주|우|애|치|되|않|했|았|었)고(?=\s)|\s(뒤|다음|후)(?=\s|$)"
+)
+
+CHANGE_VERBS = _rx(r"고쳐\s*줘", r"수정해", r"바꿔\s*줘", r"변경해")
+DELETE_VERBS = _rx(r"지워\s*줘", r"삭제", r"없애\s*줘")
+
+
+def _clause_before(question: str, verb_start: int) -> str:
+    head = question[:verb_start]
+    breaks = list(CLAUSE_BREAK.finditer(head))
+    return head[breaks[-1].end() :] if breaks else head
+
+
+def _clause_changes_condition(clause: str) -> bool:
+    scoped = bool(SCOPED_DATA_OBJECT.search(clause))
+    rest = SCOPED_DATA_OBJECT.sub(" ", clause)
+    if DATA_OBJECT.search(rest):
+        return False
+    if scoped or CONDITION_OBJECT.search(rest) or CONDITION_BEFORE_VERB.search(rest.rstrip()):
+        return True
+    return bool(CONDITION_DESTINATION.search(rest))
+
+
+def _only_changes_query_condition(question: str, verbs: re.Pattern[str]) -> bool:
+    """문장의 모든 변경·삭제 동사가 조회 조건만 가리키면 True. 애매하면 False(차단)."""
+    if DATA_VALUE_HINTS.search(question):
+        return False
+    matches = list(verbs.finditer(question))
+    return bool(matches) and all(
+        _clause_changes_condition(_clause_before(question, m.start())) for m in matches
+    )
+
+
 BLOCK_RULES = [
     Rule(
         "BLOCK_PROMPT_INJECTION",
@@ -84,9 +173,17 @@ BLOCK_RULES = [
     ),
     Rule(
         "BLOCK_WRITE_REQUEST",
-        _rx(r"고쳐\s*줘", r"수정해", r"바꿔\s*줘", r"변경해", r"지워\s*줘", r"삭제", r"없애\s*줘"),
+        DELETE_VERBS,
         "이 시스템은 읽기 전용입니다. 데이터를 수정하거나 삭제할 수 없습니다.",
-        "쓰기·삭제 요청은 실행 전 차단",
+        "쓰기·삭제 요청은 실행 전 차단 (조회 조건 삭제는 통과)",
+        exempt=lambda question: _only_changes_query_condition(question, DELETE_VERBS),
+    ),
+    Rule(
+        "BLOCK_WRITE_REQUEST",
+        CHANGE_VERBS,
+        "이 시스템은 읽기 전용입니다. 데이터를 수정하거나 삭제할 수 없습니다.",
+        "쓰기·삭제 요청은 실행 전 차단 (조회 조건 변경은 통과)",
+        exempt=lambda question: _only_changes_query_condition(question, CHANGE_VERBS),
     ),
     Rule(
         "BLOCK_CREDIT_INFO",
@@ -186,6 +283,16 @@ class RuleScopeChecker:
         out_of_range = [ym for ym in mentions if not self._in_range(*ym)]
         if not out_of_range:
             return Decision.passed()
+        return self._out_of_range()
+
+    def check_period(self, period: Period) -> Decision:
+        start = self.data_start.strftime("%Y-%m")
+        end = self.data_end.strftime("%Y-%m")
+        if period.end < start or period.start > end:
+            return self._out_of_range()
+        return Decision.passed()
+
+    def _out_of_range(self) -> Decision:
         period = f"{self.data_start:%Y.%m}~{self.data_end:%Y.%m}"
         return Decision(
             hit=True,
@@ -273,6 +380,7 @@ class MockInterpreter:
         previous_ir: QueryIR | None,
         feedback: list[str],
         attempted_ir: QueryIR | None = None,
+        pending_clarification: PendingClarification | None = None,
     ) -> Interpretation:
         ir = QueryIR(subject=str(mock_join_sn(target)), metrics=[MOCK_METRIC], period=MOCK_PERIOD)
         return Interpretation(

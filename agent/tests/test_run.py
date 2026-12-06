@@ -10,6 +10,8 @@ import pytest
 from nl2sql_core.contracts import EmptyReason, EngineStatus, Period, QueryIR, Scope
 from nl2sql_core.engine import EngineError, QueryOutput, run
 from nl2sql_core.engine import entry as run_module
+from nl2sql_core.engine.catalog import ACCD
+from nl2sql_core.engine.compiler import CompiledQuery
 from nl2sql_core.engine.errors import ExecutionTimeout
 
 SCOPE = Scope(allowed_join_sns=frozenset({9000101}))
@@ -130,12 +132,62 @@ def test_5_zero_rows_is_no_match_answer():
     assert r.row_count == 0 and r.rows == []
 
 
-@pytest.mark.parametrize("row", [(0,), (None,)])
-def test_5_aggregate_all_zero_or_null_is_no_match(row):
-    r = run(ir(), SCOPE, executor=FakeExecutor(QueryOutput(["claim_count"], [row])))
+def test_5a_aggregate_zero_rows_is_zero_with_no_match():
+    r = run(ir(), SCOPE, executor=FakeExecutor(QueryOutput(["claim_count"], [])))
     assert r.status == EngineStatus.EXECUTED and r.empty_reason == EmptyReason.NO_MATCH
-    assert r.rows == [[0]]
+    assert r.rows == [[0]] and r.row_count == 1
     assert "조건에 맞는 행이 없어 0으로 표시" in r.applied_rules
+
+
+def test_5a2_paid_sum_zero_rows_is_none_with_no_match():
+    ex = FakeExecutor(QueryOutput(["paid_amount_sum"], []))
+    r = run(ir(metrics=["paid_amount_sum"]), SCOPE, executor=ex)
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason == EmptyReason.NO_MATCH
+    assert r.rows == [[None]] and r.row_count == 1
+    assert "조건에 맞는 행이 없어 합계를 비워 둠" in r.applied_rules
+    assert "조건에 맞는 행이 없어 0으로 표시" not in r.applied_rules
+
+
+def test_5a3_count_and_paid_sum_zero_rows_mixed(monkeypatch):
+    # 지금 컴파일러는 기준 테이블이 다른 지표를 막으므로, 컴파일 결과를 직접 만들어 넣는다
+    cols = ["claim_count", "paid_amount_sum"]
+    q = CompiledQuery("SELECT 1", (), cols, [], frozenset({ACCD}))
+    monkeypatch.setattr(run_module, "compile_ir", lambda ir_, scope: q)
+    monkeypatch.setattr(run_module, "precheck", lambda q_, s: (True, []))
+    ex = FakeExecutor(QueryOutput(cols, []))
+    r = run(ir(metrics=cols), SCOPE, executor=ex)
+    assert r.empty_reason == EmptyReason.NO_MATCH and r.rows == [[0, None]]
+    assert "조건에 맞는 행이 없어 0으로 표시" in r.applied_rules
+    assert "조건에 맞는 행이 없어 합계를 비워 둠" in r.applied_rules
+
+
+def test_5b_row_with_zero_sum_stays_zero():
+    r = run(ir(), SCOPE, executor=FakeExecutor(QueryOutput(["claim_count"], [(0,)])))
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason is None
+    assert r.rows == [[0]]
+    assert "조건에 맞는 행이 없어 0으로 표시" not in r.applied_rules
+
+
+def test_5c_row_with_null_sum_stays_null():
+    ex = FakeExecutor(QueryOutput(["paid_amount_sum"], [(None,)]))
+    r = run(ir(metrics=["paid_amount_sum"]), SCOPE, executor=ex)
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason is None
+    assert r.rows == [[None]]
+    assert "조건에 맞는 행이 없어 0으로 표시" not in r.applied_rules
+
+
+def test_5d_grouped_zero_rows_stays_empty_list():
+    ex = FakeExecutor(QueryOutput(["accident_month", "claim_count"], []))
+    r = run(ir(group_by=["accident_month"]), SCOPE, executor=ex)
+    assert r.empty_reason == EmptyReason.NO_MATCH and r.rows == [] and r.row_count == 0
+    assert "조건에 맞는 행이 없어 0으로 표시" not in r.applied_rules
+
+
+def test_5e_grouped_paid_sum_zero_rows_stays_empty_list():
+    ex = FakeExecutor(QueryOutput(["accident_month", "paid_amount_sum"], []))
+    r = run(ir(metrics=["paid_amount_sum"], group_by=["accident_month"]), SCOPE, executor=ex)
+    assert r.empty_reason == EmptyReason.NO_MATCH and r.rows == [] and r.row_count == 0
+    assert "조건에 맞는 행이 없어 합계를 비워 둠" not in r.applied_rules
 
 
 def test_5_nonzero_aggregate_is_not_empty():
