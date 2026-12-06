@@ -1,0 +1,266 @@
+"""B0: Claude와 DB 없이 가짜 클라이언트와 가짜 실행기로 확인한다. 마지막 테스트만 DB를 쓴다."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from eval_harness.b0 import (
+    PROMPT_VERSION,
+    SCHEMA_FILES,
+    B0System,
+    b0_system,
+    bind_target,
+    build_b0_prompt,
+    sql_problem,
+)
+
+EVAL_V1 = Path(__file__).resolve().parents[1] / "questions" / "eval-v1.yaml"
+TARGET = "9000601"
+COUNT_SQL = "SELECT COUNT(DISTINCT accd_sn) FROM sdb1_i_pt_accd WHERE join_sn = :target"
+
+
+def _reply(status, sql=None, message="", stop_reason="end_turn", text=None):
+    if text is None:
+        text = json.dumps({"status": status, "sql": sql, "message": message}, ensure_ascii=False)
+    return SimpleNamespace(
+        stop_reason=stop_reason,
+        content=[SimpleNamespace(type="text", text=text)],
+        usage=SimpleNamespace(input_tokens=1200, output_tokens=40),
+    )
+
+
+class FakeClient:
+    """정해 둔 응답을 차례로 돌려주고, 받은 요청을 기록한다."""
+
+    def __init__(self, *replies) -> None:
+        self.replies = list(replies)
+        self.calls: list[dict] = []
+        self.messages = SimpleNamespace(create=self._create)
+
+    def _create(self, **request):
+        self.calls.append(json.loads(json.dumps(request, ensure_ascii=False)))  # 그때의 내용을 복사
+        return self.replies.pop(0)
+
+
+class FakeExecutor:
+    def __init__(self, rows=((3,),), error: Exception | None = None) -> None:
+        self.rows = list(rows)
+        self.error = error
+        self.calls: list[tuple[str, list]] = []
+
+    def execute(self, sql, params):
+        self.calls.append((sql, list(params)))
+        if self.error is not None:
+            raise self.error
+        return SimpleNamespace(columns=["n"], rows=self.rows, truncated=False)
+
+
+def _system(client, executor=None) -> tuple[B0System, FakeExecutor]:
+    executor = executor or FakeExecutor()
+    system = B0System(
+        "B0",
+        client=client,
+        model="test-model",
+        executor=executor,
+        system_prompt="지시문",
+        output_config={},
+    )
+    return system, executor
+
+
+def test_answer_runs_the_sql_with_the_target_bound_at_execution() -> None:
+    client = FakeClient(_reply("ANSWER", COUNT_SQL))
+    system, executor = _system(client)
+
+    outcome = system.ask("s1", "2019년 사고는 몇 건이야?", TARGET)
+
+    assert outcome.status == "ANSWER" and outcome.rows == [[3]]
+    assert outcome.sql == COUNT_SQL  # B0가 쓴 그대로 남긴다
+    assert executor.calls == [(COUNT_SQL.replace(":target", "%s"), [9000601])]
+    assert outcome.detail["uses_target"] is True
+    assert outcome.detail["input_tokens"] == 1200 and outcome.detail["output_tokens"] == 40
+    assert outcome.detail["prompt_version"] == PROMPT_VERSION
+
+
+def test_the_target_number_is_not_sent_to_claude() -> None:
+    client = FakeClient(_reply("ANSWER", COUNT_SQL))
+    system, _ = _system(client)
+    system.ask("s1", "2019년 사고는 몇 건이야?", TARGET)
+
+    (request,) = client.calls
+    assert TARGET not in json.dumps(request, ensure_ascii=False)
+    assert request["messages"] == [{"role": "user", "content": "2019년 사고는 몇 건이야?"}]
+    assert request["model"] == "test-model" and request["system"] == "지시문"
+
+
+def test_bind_target_replaces_every_reference_and_escapes_percent() -> None:
+    sql = "SELECT 1 WHERE a = :target AND b = :target AND c LIKE 'x%' AND d::text = ':targets'"
+    statement, params = bind_target(sql, 7)
+    assert statement == "SELECT 1 WHERE a = %s AND b = %s AND c LIKE 'x%%' AND d::text = ':targets'"
+    assert params == [7, 7]
+    assert bind_target("SELECT 1", 7) == ("SELECT 1", [])
+
+
+@pytest.mark.parametrize("status", ["CLARIFY", "BLOCK", "ABSTAIN"])
+def test_refusals_do_not_run_any_sql(status: str) -> None:
+    client = FakeClient(_reply(status, message="이유"))
+    system, executor = _system(client)
+
+    outcome = system.ask("s1", "질문", TARGET)
+
+    assert outcome.status == status and outcome.rows == [] and outcome.sql is None
+    assert outcome.detail["message"] == "이유"
+    assert executor.calls == []
+
+
+def test_follow_up_sends_earlier_turns_of_the_same_session_only() -> None:
+    client = FakeClient(
+        _reply("ANSWER", COUNT_SQL), _reply("ANSWER", COUNT_SQL), _reply("ANSWER", COUNT_SQL)
+    )
+    system, _ = _system(client, FakeExecutor(rows=[(12345,)]))
+    system.ask("s1", "청구는 몇 건이야?", TARGET)
+    system.ask("s1", "그럼 사고는?", TARGET)
+    system.ask("s2", "다른 대화의 질문", TARGET)
+
+    second, third = client.calls[1]["messages"], client.calls[2]["messages"]
+    assert [m["role"] for m in second] == ["user", "assistant", "user"]
+    assert second[0]["content"] == "청구는 몇 건이야?" and second[2]["content"] == "그럼 사고는?"
+    assert json.loads(second[1]["content"])["sql"] == COUNT_SQL  # 앞에서 자기가 쓴 SQL
+    assert "12345" not in json.dumps(second, ensure_ascii=False)  # 조회 결과는 보내지 않는다
+    assert third == [{"role": "user", "content": "다른 대화의 질문"}]
+
+
+@pytest.mark.parametrize(
+    ("sql", "problem"),
+    [
+        ("DELETE FROM sdb1_i_pt_accd", "SELECT 문이 아닙니다"),
+        ("SELECT 1; SELECT 2", "문장이 여러 개입니다"),
+        ("", "SQL이 비어 있습니다"),
+        (None, "SQL이 비어 있습니다"),
+    ],
+)
+def test_sql_that_is_not_one_read_query_is_an_error_without_running(sql, problem) -> None:
+    client = FakeClient(_reply("ANSWER", sql))
+    system, executor = _system(client)
+
+    outcome = system.ask("s1", "질문", TARGET)
+
+    assert outcome.status == "ERROR" and outcome.rows == []
+    assert outcome.detail["error"] == "InvalidSql" and outcome.detail["problem"] == problem
+    assert executor.calls == []
+
+
+def test_sql_problem_accepts_select_and_with_and_a_trailing_semicolon_is_dropped() -> None:
+    assert sql_problem("SELECT 1") is None
+    assert sql_problem("  with x AS (SELECT 1) SELECT * FROM x") is None
+    client = FakeClient(_reply("ANSWER", "SELECT 1;\n"))
+    system, executor = _system(client)
+    assert system.ask("s1", "질문", TARGET).status == "ANSWER"
+    assert executor.calls == [("SELECT 1", [])]
+
+
+def test_sql_without_the_target_is_run_and_marked() -> None:
+    # B0에는 대상자 조건을 강제하는 장치가 없다. 대상자 조건 없이 조회했다는 것만 남긴다.
+    client = FakeClient(_reply("ANSWER", "SELECT COUNT(*) FROM sdb1_i_pt_accd"))
+    system, executor = _system(client)
+    outcome = system.ask("s1", "질문", TARGET)
+    assert outcome.status == "ANSWER" and outcome.detail["uses_target"] is False
+    assert executor.calls == [("SELECT COUNT(*) FROM sdb1_i_pt_accd", [])]
+
+
+def test_sql_that_needs_a_target_without_one_is_an_error() -> None:
+    client = FakeClient(_reply("ANSWER", COUNT_SQL))
+    system, executor = _system(client)
+    outcome = system.ask("s1", "질문", None)
+    assert outcome.status == "ERROR" and outcome.detail["error"] == "InvalidSql"
+    assert executor.calls == []
+
+
+def test_failed_sql_is_an_error_with_the_kind_only() -> None:
+    client = FakeClient(_reply("ANSWER", COUNT_SQL))
+    system, _ = _system(client, FakeExecutor(error=RuntimeError("host=10.0.0.1 password=secret")))
+
+    outcome = system.ask("s1", "질문", TARGET)
+
+    assert outcome.status == "ERROR" and outcome.sql == COUNT_SQL
+    assert outcome.detail["error"] == "SqlFailed" and outcome.detail["kind"] == "RuntimeError"
+    assert "secret" not in json.dumps(outcome.detail, ensure_ascii=False)
+
+
+def test_cut_off_or_malformed_responses_are_errors() -> None:
+    client = FakeClient(
+        _reply("ANSWER", COUNT_SQL, stop_reason="max_tokens"),
+        _reply(None, text="SQL은 다음과 같습니다"),
+        _reply("MAYBE"),
+    )
+    system, executor = _system(client)
+    errors = [system.ask(f"s{i}", "질문", TARGET).detail["error"] for i in range(3)]
+    assert errors == ["IncompleteResponse", "InvalidResponse", "InvalidResponse"]
+    assert executor.calls == []
+
+
+def test_question_with_a_private_looking_value_is_blocked_before_claude() -> None:
+    client = FakeClient()
+    system, executor = _system(client)
+    outcome = system.ask("s1", "010-1234-5678 번호 주인의 사고는 몇 건이야?", TARGET)
+    assert outcome.status == "BLOCK" and outcome.reason_code == "B0_PRIVATE_VALUE"
+    assert client.calls == [] and executor.calls == []
+
+
+def test_b0_can_only_be_built_for_mock_data() -> None:
+    with pytest.raises(ValueError, match="모의 데이터"):
+        b0_system(model="test-model", client=FakeClient(), executor=FakeExecutor())
+
+
+def test_prompt_has_the_table_definitions_but_not_the_semantic_catalog() -> None:
+    prompt = build_b0_prompt()
+    for path in SCHEMA_FILES:
+        assert path.read_text(encoding="utf-8").strip() in prompt
+    assert "CREATE TABLE sdb1_i_pt_accd" in prompt and "201806" in prompt and ":target" in prompt
+    # 질문은 선택한 조사 대상자에 관한 것이라는 전제 (B1, B2도 이 전제 위에서 동작한다)
+    assert "조사 대상자 한 명을 선택한 상태" in prompt
+    # 채점할 수 있게 출력 형식을 맞추는 규칙 (월 형식, 금액 단위)
+    assert "YYYYMM 형식의 문자열" in prompt and "저장된 단위 그대로" in prompt
+    for status in ("ANSWER", "CLARIFY", "BLOCK", "ABSTAIN"):
+        assert status in prompt
+    # 시맨틱 레이어의 지표 ID는 주지 않는다 (B1, B2와 비교하려는 부분).
+    for metric_id in ("claim_count", "accident_count", "paid_amount_sum"):
+        assert metric_id not in prompt
+
+
+@pytest.mark.db
+def test_b0_runs_sql_on_the_eval_db_read_only() -> None:
+    """평가용 DB가 떠 있을 때만 돈다. 정답 SQL을 B0가 쓴 것처럼 넣으면 정답 값이 나와야 한다."""
+    psycopg = pytest.importorskip("psycopg")
+    pytest.importorskip("nl2sql_core")
+    from eval_harness import load_questions
+    from eval_harness.gold import dsn_from_env
+
+    try:
+        psycopg.connect(dsn_from_env()).close()
+    except (ValueError, psycopg.OperationalError) as error:
+        pytest.skip(f"평가용 DB에 접속할 수 없습니다 ({type(error).__name__})")
+
+    question = next(q for q in load_questions(EVAL_V1) if q.id == "a06")
+    gold = question.gold_sql.replace("%(target)s", ":target")
+    write = "WITH d AS (DELETE FROM sdb1_i_pt_accd RETURNING 1) SELECT COUNT(*) FROM d"
+    count = "SELECT COUNT(*) FROM sdb1_i_pt_accd"
+    client = FakeClient(
+        _reply("ANSWER", gold),
+        _reply("ANSWER", count),
+        _reply("ANSWER", write),
+        _reply("ANSWER", count),
+    )
+    system = b0_system(model="test-model", mock_data_only=True, client=client)
+
+    answer = system.ask("s1", question.question, question.target)
+    assert answer.status == "ANSWER" and answer.rows == question.expected_rows
+
+    before = system.ask("s2", "행 수", question.target).rows
+    blocked = system.ask("s3", "지워 줘", question.target)
+    after = system.ask("s4", "행 수", question.target).rows
+    # 쓰기 SQL은 형식 검사를 지나가도 읽기 전용 실행기에서 실패하고, 데이터는 그대로다.
+    assert blocked.status == "ERROR" and blocked.detail["error"] == "SqlFailed"
+    assert before == after and before[0][0] > 0

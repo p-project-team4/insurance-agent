@@ -1,18 +1,19 @@
-"""평가 실행: 질문 파일을 B1, B2에 여러 번 묻고 채점해서 표로 낸다.
+"""평가 실행: 질문 파일을 B0, B1, B2에 여러 번 묻고 채점해서 표로 낸다.
 
 실행 (evaluation/ 에서):
 
-    python -m eval_harness.cli                      # B1, B2를 질문마다 3번씩
-    python -m eval_harness.cli --systems B1 --repeats 1 --only a01 a06 c01   # 조금만 돌려 보기
+    python -m eval_harness.cli                      # B0, B1, B2를 질문마다 3번씩
+    python -m eval_harness.cli --systems B0 --repeats 1 --only a01 a06 c01   # 조금만 돌려 보기
 
 필요한 것
-- ANTHROPIC_API_KEY 환경변수 (해석기와 Judge가 Claude를 부른다)
+- ANTHROPIC_API_KEY 환경변수 (B0, 해석기, Judge가 Claude를 부른다)
 - 평가용 DB (python -m eval_harness.prepare_db). 접속 정보는 환경변수 POSTGRES_*에서 읽고,
   없는 값은 agent/.env에서 읽는다.
-- backend, agent 패키지 (pip install -e ../backend -e ../agent)
+- backend, agent 패키지 (pip install -e ../backend -e ../agent). B0만 돌릴 때는 backend가
+  없어도 된다.
 
 결과는 화면에 표로 나오고, results/ 아래에 표(.md)와 원자료(.json)로 남는다.
-B1은 Judge를 끈 백엔드, B2는 Judge를 켠 백엔드다. B0는 다음 PR에서 추가한다.
+B0는 Claude가 SQL을 직접 쓰는 비교 기준, B1은 Judge를 끈 백엔드, B2는 Judge를 켠 백엔드다.
 """
 
 from __future__ import annotations
@@ -35,7 +36,18 @@ from eval_harness.runner import RunResult, run
 DEFAULT_QUESTIONS = Path(__file__).resolve().parents[2] / "questions" / "eval-v1.yaml"
 DEFAULT_MODEL = "claude-haiku-4-5"
 NEEDS_DEFINITION = "정의 필요"  # 시맨틱 레이어의 정의를 알아야 맞히는 질문 (B0에 불리)
-SYSTEMS = {"B1": False, "B2": True}  # 이름 → Judge를 켜는지
+SYSTEMS = ("B0", "B1", "B2")
+
+
+def build_system(name: str, model: str):
+    """이름에 맞는 시스템을 만든다. 셋 다 같은 Claude 모델을 쓴다."""
+    if name == "B0":
+        from eval_harness.b0 import b0_system
+
+        return b0_system(name, model=model, mock_data_only=True)  # 평가용 DB는 가상 사례 데이터다
+    from eval_harness.systems import backend_system
+
+    return backend_system(name, judge=name == "B2", model=model)
 
 
 def select_questions(questions: Sequence[Question], only: Sequence[str] | None) -> list[Question]:
@@ -57,6 +69,13 @@ def without_tag(
     return [r for r in results if r.score.question_id not in tagged]
 
 
+def _kind(result: RunResult) -> str:
+    """판정과 상태. 오류면 오류 종류도 붙인다 (예: error(ERROR: SqlFailed))."""
+    label = f"{result.score.verdict}({result.score.actual_status.value}"
+    error = result.outcome.detail.get("error")
+    return f"{label}: {error})" if error else f"{label})"
+
+
 def problem_lines(results: Sequence[RunResult]) -> list[str]:
     """맞는 답이나 맞는 거절이 아닌 실행을 시스템과 질문별로 모아 한 줄씩 만든다."""
     groups: dict[tuple[str, str], list[RunResult]] = defaultdict(list)
@@ -67,7 +86,7 @@ def problem_lines(results: Sequence[RunResult]) -> list[str]:
         bad = [r for r in group if r.score.verdict not in ("correct_answer", "correct_refusal")]
         if not bad:
             continue
-        counts = Counter(f"{r.score.verdict}({r.score.actual_status.value})" for r in bad)
+        counts = Counter(_kind(r) for r in bad)
         summary = ", ".join(f"{kind} {n}번" for kind, n in counts.items())
         expected = group[0].score.expected_status.value
         lines.append(f"- {system} {question_id} (기대 {expected}): {len(group)}번 중 {summary}")
@@ -152,12 +171,13 @@ def _progress(result: RunResult) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m eval_harness.cli",
-        description="평가 질문을 B1(Judge 끔), B2(Judge 켬)에 묻고 채점합니다.",
+        description="평가 질문을 B0(Claude가 SQL 작성), B1(Judge 끔), B2(Judge 켬)에 묻고 "
+        "채점합니다.",
     )
     parser.add_argument("--questions", type=Path, default=DEFAULT_QUESTIONS, help="질문 파일")
-    parser.add_argument("--systems", nargs="+", choices=sorted(SYSTEMS), default=sorted(SYSTEMS))
+    parser.add_argument("--systems", nargs="+", choices=SYSTEMS, default=list(SYSTEMS))
     parser.add_argument("--repeats", type=int, default=3, help="질문마다 실행할 횟수 (기본 3)")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="해석기와 Judge의 Claude 모델")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="세 시스템이 쓰는 Claude 모델")
     parser.add_argument("--only", nargs="+", metavar="ID", help="이 id의 질문만 실행")
     parser.add_argument("--out", type=Path, default=Path("results"), help="결과를 남길 폴더")
     args = parser.parse_args(argv)
@@ -174,12 +194,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if key.startswith("POSTGRES_"):
             os.environ.setdefault(key, value)
 
-    from eval_harness.systems import backend_system
-
     try:
-        systems = [
-            backend_system(name, judge=SYSTEMS[name], model=args.model) for name in args.systems
-        ]
+        systems = [build_system(name, args.model) for name in args.systems]
     except Exception as error:  # noqa: BLE001  설정 오류에는 접속 정보가 섞일 수 있어 종류만 알린다
         print(
             f"error: 시스템을 준비하지 못했습니다 ({type(error).__name__}). "

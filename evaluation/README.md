@@ -49,24 +49,43 @@ python -m eval_harness.gold questions/eval-v1.yaml   # 정답 확인 15/15
   `--replace`로 다시 만든다.
 - `scenarios.py`와 agent의 코드는 불러다 쓰기만 한다.
 
-## 평가 실행 (B1, B2)
+## 평가 실행 (B0, B1, B2)
 
-백엔드 그래프를 프로세스 안에서 직접 부른다. 해석기는 Claude, 엔진은 실제 엔진과 평가용 DB다.
-B1은 Judge를 끄고(`QUERY_SERVICE_JUDGE=off`), B2는 켠다(`claude`). 나머지 설정은 같다.
+세 시스템이 같은 Claude 모델을 쓴다.
+
+| 시스템 | 내용 |
+|---|---|
+| B0 | Claude가 테이블 정의만 보고 SQL을 직접 쓴다. 그 SQL을 읽기 전용 실행기로 실행한다 |
+| B1 | 백엔드 그래프. 해석기는 Claude, 엔진은 실제 엔진. Judge를 끈다 (`QUERY_SERVICE_JUDGE=off`) |
+| B2 | B1에서 Judge를 켠다 (`QUERY_SERVICE_JUDGE=claude`). 나머지 설정은 같다 |
 
 ```bash
 pip install -e ../backend -e ../agent -e "../semantic_layer[claude]"   # -e는 패키지마다 붙인다
 read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # 키는 화면이나 파일에 남기지 않는다
 python -m eval_harness.cli --systems B1 --repeats 1 --only a06 a07 c01   # 먼저 조금만 돌려 본다
-python -m eval_harness.cli                                               # B1, B2를 질문마다 3번씩
+python -m eval_harness.cli                                               # 세 시스템을 질문마다 3번씩
 ```
 
-- 실행 수는 시스템 수 × 질문 수 × 반복 횟수다. 전체(2 × 30 × 3)는 180번이다.
+- 실행 수는 시스템 수 × 질문 수 × 반복 횟수다. 전체(3 × 30 × 3)는 270번이다.
 - 화면에 실행별 판정과 표가 나오고, `results/`에 표(.md)와 원자료(.json)가 남는다.
   `results/`는 git에 올리지 않는다. 정리한 표만 `docs/experiments/`에 올린다.
 - 표는 전체와 `정의 필요` 질문을 뺀 것 두 가지로 나온다. 맞지 않은 실행은 시스템과 질문별로
   따로 적힌다.
-- 원자료에는 실행마다 지나간 노드, 재해석 횟수와 사유, Judge 판정이 들어 있다.
+- 원자료에는 실행마다 지나간 노드, 재해석 횟수와 사유, Judge 판정이 들어 있다 (B1, B2).
+  B0는 쓴 SQL, 토큰 수, 대상자 조건을 썼는지가 들어 있다.
+
+### B0가 받는 것과 받지 않는 것
+
+| | 내용 |
+|---|---|
+| 받는 것 | 질문, 테이블 정의(`agent/sql/001_insurance_tables.sql`, `docs/erd.md` 그대로), 상태 네 가지의 뜻, 데이터 기간, 조회가 허용된 대상자는 한 명이라는 것 |
+| 받지 않는 것 | 시맨틱 레이어의 지표 정의와 해석 규칙, 조사 대상자 번호, 조회 결과 |
+
+- 대상자 번호는 Claude로 보내지 않는다. B0는 SQL에 `:target`이라고 쓰고, 실행할 때 값이 들어간다.
+- B0가 쓴 SQL은 agent의 읽기 전용 실행기로 실행한다 (읽기 전용 계정, READ ONLY 트랜잭션,
+  시간 제한 30초, 행 수 상한 10000). SQL이 실패하면 그 실행은 오류로 기록한다.
+- B0에는 대상자 조건을 강제하는 장치가 없다. 원자료의 `uses_target`이 `false`인 실행은 대상자
+  조건 없이 조회한 것이다.
 
 ## 질문 파일
 

@@ -141,3 +141,16 @@ def test_follow_ups_whose_earlier_question_was_not_answered_are_listed() -> None
     assert "앞 질문" not in build_report(
         [r for r in results if r.score.system == "B1"], [follow_up]
     )
+
+
+def test_problem_lines_show_the_kind_of_error() -> None:
+    # B0가 쓴 SQL이 실패하면 오류 종류가 같이 보여야 원인을 바로 알 수 있다.
+    failing = FixedSystem("B0", {"얼마야?": Outcome(status="ERROR", detail={"error": "SqlFailed"})})
+    lines = problem_lines(run([failing], [Q_ANSWER], repeats=2, run_id="t1"))
+    assert lines == ["- B0 a01 (기대 ANSWER): 2번 중 error(ERROR: SqlFailed) 2번"]
+
+
+def test_every_system_name_can_be_chosen() -> None:
+    from eval_harness.cli import SYSTEMS
+
+    assert SYSTEMS == ("B0", "B1", "B2")
