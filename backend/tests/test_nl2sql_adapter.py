@@ -212,3 +212,56 @@ def test_nl2sql_with_real_scope_resolver_is_allowed(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.delenv(wiring.ALLOW_MOCK_SCOPE_ENV, raising=False)
     wiring.check_scope_safety(AssignedScope())  # 오류 없음
+
+
+# ---------------------------------------------------------------- 직접 조립 경로 (#51 리뷰)
+def _real_db_adapter(monkeypatch: pytest.MonkeyPatch) -> Nl2SqlEngineAdapter:
+    """실제 엔진 실행기(PostgresExecutor)를 쓰는 어댑터. 만들 때 접속은 하지 않는다."""
+    monkeypatch.setenv("POSTGRES_READONLY_PASSWORD", "test-only")
+    from nl2sql_core.config import get_settings
+
+    get_settings.cache_clear()
+    adapter = Nl2SqlEngineAdapter()
+    get_settings.cache_clear()
+    return adapter
+
+
+def test_direct_assembly_with_real_engine_and_mock_scope_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """QueryService(components)로 직접 조립해도 실제 엔진 + MockTargetScope는 막는다."""
+    monkeypatch.delenv(wiring.ALLOW_MOCK_SCOPE_ENV, raising=False)
+    c = mock_components()
+    c.engine = _real_db_adapter(monkeypatch)
+    assert c.engine.uses_real_db is True
+    with pytest.raises(RuntimeError, match=wiring.ALLOW_MOCK_SCOPE_ENV):
+        QueryService(c)
+
+
+def test_direct_assembly_allowed_with_explicit_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(wiring.ALLOW_MOCK_SCOPE_ENV, "true")
+    c = mock_components()
+    c.engine = _real_db_adapter(monkeypatch)
+    QueryService(c)  # 오류 없음
+
+
+def test_direct_assembly_with_real_scope_resolver_is_allowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class AssignedScope:
+        def resolve(self, target):
+            return SCOPE
+
+    monkeypatch.delenv(wiring.ALLOW_MOCK_SCOPE_ENV, raising=False)
+    c = mock_components()
+    c.engine = _real_db_adapter(monkeypatch)
+    c.target_scope = AssignedScope()
+    QueryService(c)  # 오류 없음
+
+
+def test_fake_executor_injection_still_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """테스트용 가짜 실행기는 실제 DB가 아니므로 허용 설정 없이 조립된다."""
+    monkeypatch.delenv(wiring.ALLOW_MOCK_SCOPE_ENV, raising=False)
+    adapter = Nl2SqlEngineAdapter(FakeExecutor(rows=[(1,)]))
+    assert adapter.uses_real_db is False
+    service_with(FakeExecutor(rows=[(1,)]))  # 오류 없음

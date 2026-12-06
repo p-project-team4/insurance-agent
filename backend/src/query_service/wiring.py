@@ -18,6 +18,8 @@ QUERY_SERVICE_ALLOW_MOCK_SCOPE  (허용 범위 안전장치, #43)
     실제 허용 범위 모듈이 없어서 nl2sql 엔진은 MockTargetScope(요청 target을 그대로 허용)와
     함께 쓰인다. 이 조합은 아무 대상자나 조회할 수 있으므로 기본으로 서버 시작을 막는다.
     모의DB 확인용으로만 true 로 명시해 허용한다.
+    default_components()뿐 아니라 QueryService(components)로 직접 조립할 때도
+    check_components_safety()로 같은 검사를 한다.
 """
 
 from __future__ import annotations
@@ -64,6 +66,16 @@ def default_components() -> Components:
         components.engine = Nl2SqlEngineAdapter()
 
     return components
+
+
+def check_components_safety(components: Components) -> None:
+    """조립 방법과 관계없이 실제 DB에 붙는 엔진이면 허용 범위 안전장치를 적용한다 (#43).
+
+    QueryService가 만들어질 때 항상 부른다. 엔진이 uses_real_db=True를 밝힌 경우만 검사하므로
+    테스트에서 가짜 실행기나 mock 엔진을 넣는 조립은 그대로 동작한다.
+    """
+    if getattr(components.engine, "uses_real_db", False):
+        check_scope_safety(components.target_scope)
 
 
 def check_scope_safety(target_scope: TargetScopeResolver) -> None:
