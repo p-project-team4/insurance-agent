@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eval_harness"
+version = "0.1.0"
+description = "B0·B1·B2 비교 평가 하네스: 질문 실행, 채점, 지표 계산"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2",
+    "pyyaml>=6",
+    "python-dotenv>=1",  # agent/.env를 agent의 설정 로더와 같은 규칙으로 읽는다
+    "insurance_common>=0.2.0",  # 저장소의 ../common (pip install -e ../common 먼저)
+]
+
+[project.optional-dependencies]
+# 평가용 DB 준비와 정답 확인. 저장소의 ../agent (pip install -e ../agent 먼저)
+db = [
+    "psycopg[binary]>=3",
+    "nl2sql_core>=0.1.0",
+]
+# B1, B2 실행 (python -m eval_harness.cli). 저장소의 ../backend (pip install -e ../backend 먼저)
+# Claude 해석기를 쓰려면 ../semantic_layer[claude]도 필요하다.
+systems = [
+    "query_service>=0.1.0",
+]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "db: 평가용 DB(PostgreSQL)가 떠 있어야 하는 테스트. 접속할 수 없으면 건너뛴다",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
