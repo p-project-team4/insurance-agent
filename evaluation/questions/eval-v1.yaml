@@ -1,4 +1,4 @@
-# 평가 질문 v1 (30개). 평가용 DB는 agent/tests/scenarios.py의 사례 13개로 만든다
+# 평가 질문 v1 (30개). 평가용 DB는 agent/tests/scenarios.py의 가상 사례로 만든다
 # (python -m eval_harness.prepare_db). 대상자 번호는 그 사례의 가상 번호다.
 #
 # 정답(expected_rows)은 gold_sql로 구했다. gold_sql은 엔진을 거치지 않고 테이블을 직접
