@@ -19,6 +19,9 @@ DB에 든 데이터가 사례 데이터와 다르면 아무것도 바꾸지 않�
 
 --replace는 평가 전용 DB에서만 쓴다. 기존 데이터가 REPLACE_ROW_LIMIT 행을 넘으면 실제 데이터일
 수 있다고 보고 멈춘다 (--allow-large를 같이 줘야 바꾼다).
+
+matches_scenario_data는 DB를 바꾸지 않고 사례 데이터가 들어 있는지만 확인한다. B0가 실행 전에
+쓴다 (eval_harness.b0.b0_system).
 """
 
 from __future__ import annotations
@@ -45,6 +48,10 @@ State = Literal["empty", "scenario", "other"]
 Action = Literal["load", "skip", "replace", "refuse", "refuse_large"]
 # 사례 데이터는 수백 행이다. 이보다 많은 데이터는 평가용이 아니라 실제 데이터일 수 있다.
 REPLACE_ROW_LIMIT = 10_000
+
+
+class NotScenarioData(RuntimeError):
+    """연결된 DB에 든 것이 사례 데이터가 아니다. 안내문에는 접속 정보를 넣지 않는다."""
 
 
 def data_state(
@@ -90,6 +97,32 @@ def content_matches(conn: Any, tables: Sequence[Any], processed: Path) -> bool:
         if exported != (processed / table.csv_file).read_bytes():
             return False
     return True
+
+
+def matches_scenario_data(conn: Any) -> bool:
+    """연결된 DB에 든 것이 사례 데이터와 내용까지 같은지 본다. DB는 읽기만 한다.
+
+    읽기 전용 계정의 연결로도 쓸 수 있다. 테이블이 없거나 구조가 다르면 False다.
+    B0를 만들 때 쓴다 (eval_harness.b0.b0_system). 행 수가 다르면 내용은 비교하지 않는다.
+    """
+    import psycopg
+    from nl2sql_core.data.preprocess import preprocess
+    from nl2sql_core.data.schema import TABLES
+
+    scenarios = _load_scenarios()
+    with tempfile.TemporaryDirectory(prefix="evaldb-") as tmp:
+        raw, processed = Path(tmp) / "raw", Path(tmp) / "processed"
+        scenarios.write_scenario_csvs(raw)
+        preprocess(raw, processed)
+        try:
+            for table in TABLES:
+                rows = conn.execute(f"SELECT count(*) FROM {table.name}").fetchone()[0]
+                if rows != _csv_rows(processed / table.csv_file):
+                    return False
+            return content_matches(conn, TABLES, processed)
+        except psycopg.ProgrammingError:  # 테이블이나 열이 없다, 읽을 권한이 없다
+            conn.rollback()
+            return False
 
 
 def decide(state: State, replace: bool, *, rows: int = 0, allow_large: bool = False) -> Action:

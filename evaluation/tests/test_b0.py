@@ -13,6 +13,7 @@ from eval_harness.b0 import (
     b0_system,
     bind_target,
     build_b0_prompt,
+    clean_sql,
     sql_problem,
 )
 
@@ -139,6 +140,13 @@ def test_follow_up_sends_earlier_turns_of_the_same_session_only() -> None:
         ("SELECT 1; SELECT 2", "문장이 여러 개입니다"),
         ("", "SQL이 비어 있습니다"),
         (None, "SQL이 비어 있습니다"),
+        # 앞의 주석을 떼고 남은 것으로 검사한다.
+        ("-- 사고를 지운다\nDELETE FROM sdb1_i_pt_accd", "SELECT 문이 아닙니다"),
+        ("-- 두 문장\nSELECT 1; SELECT 2", "문장이 여러 개입니다"),
+        ("-- 주석만 있다", "SQL이 비어 있습니다"),
+        ("/* 닫히지 않은 주석 SELECT 1", "SELECT 문이 아닙니다"),
+        # 블록 주석 안의 블록 주석. PostgreSQL에서는 SELECT 1까지가 주석이고 DELETE가 실행된다.
+        ("/* /* */ SELECT 1 */ DELETE FROM sdb1_i_pt_accd", "SELECT 문이 아닙니다"),
     ],
 )
 def test_sql_that_is_not_one_read_query_is_an_error_without_running(sql, problem) -> None:
@@ -161,8 +169,39 @@ def test_sql_problem_accepts_select_and_with_and_a_trailing_semicolon_is_dropped
     assert executor.calls == [("SELECT 1", [])]
 
 
+@pytest.mark.parametrize(
+    ("sql", "cleaned"),
+    [
+        ("-- 사고 건수\nSELECT 1", "SELECT 1"),
+        ("/* 설명 */ SELECT 1", "SELECT 1"),
+        (
+            "  -- a\n\n/* b */\n-- c\n  WITH x AS (SELECT 1) SELECT 2;\n",
+            "WITH x AS (SELECT 1) SELECT 2",
+        ),
+        ("/* 바깥 /* 안 */ 바깥 */ SELECT 1", "SELECT 1"),
+        ("SELECT 1 -- 뒤의 주석은 그대로 둔다", "SELECT 1 -- 뒤의 주석은 그대로 둔다"),
+        ("/* 닫히지 않은 주석 SELECT 1", "/* 닫히지 않은 주석 SELECT 1"),
+        ("-- 주석만 있다", ""),
+        (None, ""),
+    ],
+)
+def test_clean_sql_drops_leading_comments_and_the_trailing_semicolon(sql, cleaned) -> None:
+    assert clean_sql(sql) == cleaned
+
+
+def test_sql_that_starts_with_a_comment_is_run_without_the_comment() -> None:
+    # 앞의 주석에 든 :target, %, ; 는 실행하는 SQL에 남지 않는다.
+    client = FakeClient(_reply("ANSWER", "-- 대상자(:target)의 사고 건수; 100% 확인\n" + COUNT_SQL))
+    system, executor = _system(client)
+
+    outcome = system.ask("s1", "질문", TARGET)
+
+    assert outcome.status == "ANSWER" and outcome.sql == COUNT_SQL
+    assert executor.calls == [(COUNT_SQL.replace(":target", "%s"), [int(TARGET)])]
+
+
 def test_sql_without_the_target_is_run_and_marked() -> None:
-    # B0에는 대상자 조건을 강제하는 장치가 없다. 대상자 조건 없이 조회했다는 것만 남긴다.
+    # B0에는 대상자 조건을 강제하는 장치가 없다. SQL에 :target 자리가 없었다는 것만 남긴다.
     client = FakeClient(_reply("ANSWER", "SELECT COUNT(*) FROM sdb1_i_pt_accd"))
     system, executor = _system(client)
     outcome = system.ask("s1", "질문", TARGET)
@@ -214,6 +253,54 @@ def test_b0_can_only_be_built_for_mock_data() -> None:
         b0_system(model="test-model", client=FakeClient(), executor=FakeExecutor())
 
 
+class _CheckedConnection:
+    """b0_system이 DB 내용을 확인할 때 여는 연결을 대신한다."""
+
+    closed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.closed = True
+
+
+def _fake_db_check(monkeypatch, *, same: bool) -> _CheckedConnection:
+    """DB 없이 b0_system의 확인 단계만 본다. 확인 결과(same)를 정해 준다."""
+    psycopg = pytest.importorskip("psycopg")
+    pytest.importorskip("nl2sql_core")
+    from eval_harness import gold, prepare_db
+
+    conn = _CheckedConnection()
+    checked: list[object] = []
+    monkeypatch.setattr(gold, "dsn_from_env", lambda: "dsn")
+    monkeypatch.setattr(psycopg, "connect", lambda dsn: conn)
+    monkeypatch.setattr(prepare_db, "matches_scenario_data", lambda c: checked.append(c) or same)
+    conn.checked = checked
+    return conn
+
+
+def test_b0_is_not_built_when_the_db_is_not_the_scenario_data(monkeypatch) -> None:
+    # mock_data_only=True라고 불러도, 연결된 DB에 든 것이 사례 데이터가 아니면 만들지 않는다.
+    from eval_harness.prepare_db import NotScenarioData
+
+    conn = _fake_db_check(monkeypatch, same=False)
+
+    with pytest.raises(NotScenarioData, match="prepare_db"):
+        b0_system(model="test-model", mock_data_only=True, client=FakeClient())
+
+    assert conn.checked == [conn] and conn.closed
+
+
+def test_b0_is_built_when_the_db_is_the_scenario_data(monkeypatch) -> None:
+    conn = _fake_db_check(monkeypatch, same=True)
+
+    system = b0_system(model="test-model", mock_data_only=True, client=FakeClient())
+
+    assert type(system.executor).__name__ == "PostgresExecutor"
+    assert conn.checked == [conn] and conn.closed
+
+
 def test_prompt_has_the_table_definitions_but_not_the_semantic_catalog() -> None:
     prompt = build_b0_prompt()
     for path in SCHEMA_FILES:
@@ -237,6 +324,7 @@ def test_b0_runs_sql_on_the_eval_db_read_only() -> None:
     pytest.importorskip("nl2sql_core")
     from eval_harness import load_questions
     from eval_harness.gold import dsn_from_env
+    from eval_harness.prepare_db import NotScenarioData
 
     try:
         psycopg.connect(dsn_from_env()).close()
@@ -253,7 +341,10 @@ def test_b0_runs_sql_on_the_eval_db_read_only() -> None:
         _reply("ANSWER", write),
         _reply("ANSWER", count),
     )
-    system = b0_system(model="test-model", mock_data_only=True, client=client)
+    try:
+        system = b0_system(model="test-model", mock_data_only=True, client=client)
+    except NotScenarioData:
+        pytest.skip("평가용 DB에 사례 데이터가 들어 있지 않습니다 (prepare_db 먼저)")
 
     answer = system.ask("s1", question.question, question.target)
     assert answer.status == "ANSWER" and answer.rows == question.expected_rows

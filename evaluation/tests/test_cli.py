@@ -154,3 +154,20 @@ def test_every_system_name_can_be_chosen() -> None:
     from eval_harness.cli import SYSTEMS
 
     assert SYSTEMS == ("B0", "B1", "B2")
+
+
+def test_main_shows_why_b0_was_not_run_on_another_db(monkeypatch, capsys, tmp_path) -> None:
+    # 다른 설정 오류는 종류만 보여 주지만, 이 경우는 무엇을 해야 하는지 안내문을 그대로 보여 준다.
+    from eval_harness import cli
+    from eval_harness.prepare_db import NotScenarioData
+
+    def refuse(name: str, model: str):
+        raise NotScenarioData("사례 데이터와 다릅니다. prepare_db를 먼저 실행하세요.")
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(cli, "_dotenv", lambda path: {})
+    monkeypatch.setattr(cli, "build_system", refuse)
+
+    assert cli.main(["--systems", "B0", "--out", str(tmp_path)]) == 2
+    assert "error: 사례 데이터와 다릅니다. prepare_db를 먼저 실행하세요." in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []

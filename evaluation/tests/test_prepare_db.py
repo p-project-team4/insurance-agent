@@ -1,4 +1,4 @@
-"""평가용 DB 준비에서 '무엇을 할지' 정하는 부분을 확인한다. 마지막 테스트만 DB를 쓴다."""
+"""평가용 DB 준비에서 '무엇을 할지' 정하는 부분을 확인한다. 마지막 두 테스트만 DB를 쓴다."""
 
 import pytest
 
@@ -90,6 +90,30 @@ def test_a_changed_value_makes_the_content_differ(tmp_path) -> None:
             pytest.skip("평가용 DB에 사례 데이터가 들어 있지 않습니다 (prepare_db 먼저)")
         conn.execute("UPDATE sdb1_i_pt_pmntdtl SET pmnt_amt = pmnt_amt + 1 WHERE row_id = 1")
         changed_matches = prepare_db.content_matches(conn, TABLES, processed)
+        changed_is_scenario = prepare_db.matches_scenario_data(conn)
         conn.rollback()  # 바꾼 값을 저장하지 않는다
+        conn.execute("DELETE FROM sdb1_i_pt_pmntdtl WHERE row_id = 1")
+        fewer_rows_is_scenario = prepare_db.matches_scenario_data(conn)
+        conn.rollback()  # 지운 행을 저장하지 않는다
         assert not changed_matches
+        assert not changed_is_scenario and not fewer_rows_is_scenario
         assert prepare_db.content_matches(conn, TABLES, processed)
+        assert prepare_db.matches_scenario_data(conn)
+
+
+@pytest.mark.db
+def test_the_read_only_account_can_check_for_the_scenario_data() -> None:
+    """B0가 쓰는 읽기 전용 계정으로 확인할 수 있어야 한다. 테이블이 안 보이면 다른 데이터로 본다."""
+    psycopg = pytest.importorskip("psycopg")
+    pytest.importorskip("nl2sql_core")
+    from eval_harness.gold import dsn_from_env
+
+    try:
+        conn = psycopg.connect(dsn_from_env())
+    except (ValueError, psycopg.OperationalError) as error:
+        pytest.skip(f"평가용 DB에 접속할 수 없습니다 ({type(error).__name__})")
+    with conn:
+        if not prepare_db.matches_scenario_data(conn):
+            pytest.skip("평가용 DB에 사례 데이터가 들어 있지 않습니다 (prepare_db 먼저)")
+        conn.execute("SET search_path TO pg_catalog")  # 이 연결에서만 테이블이 안 보이게 한다
+        assert not prepare_db.matches_scenario_data(conn)

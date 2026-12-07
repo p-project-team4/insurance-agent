@@ -16,7 +16,8 @@ B0가 받지 않는 것
 - 조회 결과. 실행 결과는 Claude로 보내지 않는다.
 
 호출 방식과 규칙은 semantic_layer.claude, query_service.judge.claude 와 같다.
-- 모의 데이터 전용 환경(mock_data_only=True)에서만 만들 수 있다.
+- 모의 데이터 전용 환경(mock_data_only=True)에서만 만들 수 있다. 이 값은 부르는 쪽이 주는
+  것이라서, 연결된 DB에 든 것이 가상 사례 데이터와 같은지도 직접 확인한다 (b0_system).
 - 응답이 잘렸거나(stop_reason이 end_turn이 아님) 형식이 다르면 ERROR로 남긴다.
 - API 연결 오류 같은 예외는 잡지 않는다. 실행기(runner)가 ERROR로 기록한다.
 
@@ -128,6 +129,45 @@ def build_b0_prompt(
     return "\n\n".join(parts) + "\n"
 
 
+def strip_leading_comments(sql: str) -> str:
+    """SQL 앞의 공백과 주석(-- 한 줄 주석, /* */ 블록 주석)을 뗀다.
+
+    PostgreSQL은 블록 주석 안에 블록 주석을 넣을 수 있어서 깊이를 센다. 블록 주석이 닫히지
+    않았으면 그 주석부터는 떼지 않는다 (sql_problem에서 SELECT 문이 아니라고 걸린다).
+    """
+    i, n = 0, len(sql)
+    while i < n:
+        if sql[i].isspace():
+            i += 1
+        elif sql.startswith("--", i):
+            end = sql.find("\n", i)
+            i = n if end == -1 else end + 1
+        elif sql.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if sql.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif sql.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            if depth:
+                break
+            i = j
+        else:
+            break
+    return sql[i:]
+
+
+def clean_sql(sql: str | None) -> str:
+    """Claude가 쓴 SQL에서 앞의 주석과 공백, 끝의 세미콜론을 뗀다.
+
+    검사(sql_problem)와 실행은 이 결과로 한다. 주석을 건너뛰고 검사만 하는 것이 아니라 뗀 것을
+    실행하므로, 실행하는 문장은 항상 SELECT나 WITH로 시작한다.
+    """
+    return strip_leading_comments(sql or "").strip().rstrip(";").strip()
+
+
 def sql_problem(sql: str) -> str | None:
     """실행하기 전에 보는 형식 검사. 문제가 없으면 None이다.
 
@@ -227,7 +267,7 @@ class B0System:
         if answer.status != "ANSWER":
             detail["message"] = answer.message
             return Outcome(status=answer.status, detail=detail)
-        return self._run_sql((answer.sql or "").strip().rstrip(";").strip(), target, detail)
+        return self._run_sql(clean_sql(answer.sql), target, detail)
 
     def _run_sql(self, sql: str, target: str | None, detail: dict[str, Any]) -> Outcome:
         problem = sql_problem(sql)
@@ -239,7 +279,9 @@ class B0System:
             return Outcome(status=Status.ERROR, sql=sql or None, detail=detail)
 
         statement, params = bind_target(sql, int(target) if uses_target else 0)
-        detail["uses_target"] = uses_target  # False면 대상자 조건 없이 조회한 것이다
+        # SQL에 :target 자리가 있는지만 본 값이다. False면 대상자 번호가 들어가지 않은 SQL이다.
+        # True여도 :target을 대상자 조건으로 맞게 썼는지는 확인하지 않는다.
+        detail["uses_target"] = uses_target
         try:
             output = self.executor.execute(statement, params)
         except Exception as error:  # noqa: BLE001  SQL이 틀렸을 때도 평가는 계속한다
@@ -264,6 +306,11 @@ def b0_system(
 
     executor가 없으면 평가용 DB의 읽기 전용 계정으로 실행기를 만든다. 접속 정보는
     환경변수 POSTGRES_* 에서 읽고, 없는 값은 agent/.env 에서 읽는다.
+
+    이때 연결된 DB에 든 것이 가상 사례 데이터와 같은지 먼저 확인하고, 다르면 NotScenarioData를
+    낸다. mock_data_only는 부르는 쪽이 주는 값이라서 그것만으로는 어떤 DB에 연결됐는지 알 수
+    없다. B0가 쓴 SQL에는 대상자 조건이 강제되지 않고 조회 결과가 결과 파일에 남으므로, 다른
+    데이터가 든 DB에서는 실행하지 않는다. executor를 직접 넘기면 확인하지 않는다 (테스트용).
     """
     if mock_data_only is not True:
         raise ValueError("Claude는 모의 데이터 전용 환경에서만 사용할 수 있습니다.")
@@ -273,8 +320,17 @@ def b0_system(
         from nl2sql_core.engine.executor import PostgresExecutor
 
         from eval_harness.gold import dsn_from_env
+        from eval_harness.prepare_db import NotScenarioData, matches_scenario_data
 
         dsn = dsn_from_env()
+        with psycopg.connect(dsn) as conn:
+            same = matches_scenario_data(conn)
+        if not same:
+            raise NotScenarioData(
+                "연결된 DB에 든 데이터가 가상 사례 데이터와 달라서 B0를 실행하지 않습니다. "
+                "평가용 DB에 연결했는지 확인하고, 'python -m eval_harness.prepare_db'로 "
+                "사례 데이터를 준비한 뒤 다시 실행하세요."
+            )
         executor = PostgresExecutor(
             lambda: psycopg.connect(dsn),
             timeout_seconds=QUERY_TIMEOUT_SECONDS,

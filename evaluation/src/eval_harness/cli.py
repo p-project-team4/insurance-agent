@@ -30,6 +30,7 @@ from pathlib import Path
 from eval_harness.gold import AGENT_ENV, _dotenv
 from eval_harness.metrics import summarize
 from eval_harness.models import Question, load_questions
+from eval_harness.prepare_db import NotScenarioData
 from eval_harness.report import dump_json, to_markdown
 from eval_harness.runner import RunResult, run
 
@@ -44,7 +45,8 @@ def build_system(name: str, model: str):
     if name == "B0":
         from eval_harness.b0 import b0_system
 
-        return b0_system(name, model=model, mock_data_only=True)  # 평가용 DB는 가상 사례 데이터다
+        # 평가용 DB는 가상 사례 데이터다. b0_system이 연결된 DB의 내용을 직접 확인한다.
+        return b0_system(name, model=model, mock_data_only=True)
     from eval_harness.systems import backend_system
 
     return backend_system(name, judge=name == "B2", model=model)
@@ -196,6 +198,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         systems = [build_system(name, args.model) for name in args.systems]
+    except NotScenarioData as error:  # 고정된 안내문이라 그대로 보여 준다 (접속 정보 없음)
+        print(f"error: {error}", file=sys.stderr)
+        return 2
     except Exception as error:  # noqa: BLE001  설정 오류에는 접속 정보가 섞일 수 있어 종류만 알린다
         print(
             f"error: 시스템을 준비하지 못했습니다 ({type(error).__name__}). "
