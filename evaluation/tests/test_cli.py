@@ -84,7 +84,8 @@ def test_report_has_overall_table_and_table_without_definition_questions() -> No
     assert "## 전체" in report and "## '정의 필요' 질문 제외" in report
     assert "| B0 | 6 | 100.0% |" in report  # 전체: 6번 모두 틀린 답
     assert "| B0 | 4 | 100.0% |" in report  # 정의 필요 질문을 빼면 4번
-    assert "| B1 | 6 | 0.0% | 100.0% | 100.0% |" in report
+    # 열 순서: 자신 있게 틀린 비율, 답한 비율, 틀린 답 비율, 정답률, 거절 정확도
+    assert "| B1 | 6 | 0.0% | 100.0% | 0.0% | 100.0% | 100.0% |" in report
     assert "- B0 c01 (기대 CLARIFY)" in report
 
 

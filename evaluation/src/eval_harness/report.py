@@ -10,6 +10,8 @@ from eval_harness.metrics import Metrics, summarize
 from eval_harness.runner import RunResult
 
 _COLUMNS = (
+    ("자신 있게 틀린 비율", "confident_wrong_rate"),
+    ("답한 비율", "answered_rate"),
     ("틀린 답 비율", "wrong_answer_rate"),
     ("정답률", "answer_accuracy"),
     ("거절 정확도", "refusal_accuracy"),

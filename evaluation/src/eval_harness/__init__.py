@@ -3,7 +3,7 @@
 - models.py: 질문(Question), 실행 결과(Outcome), 시스템이 지킬 모양(System)
 - scoring.py: 결과 값 비교와 판정 분류 (맞는 답 / 틀린 답 / 맞는 거절 / 불필요한 거절 / 오류)
 - runner.py: 시스템마다 질문을 여러 번 실행
-- metrics.py: 시스템별 지표 계산 (주 지표는 틀린 답 비율)
+- metrics.py: 시스템별 지표 계산 (핵심 지표는 자신 있게 틀린 비율, 답한 비율과 같이 본다)
 - report.py: 결과 표(마크다운)와 원자료(JSON)
 - prepare_db.py: agent의 가상 사례로 평가용 DB 준비 (python -m eval_harness.prepare_db)
 - gold.py: 질문 파일의 정답 SQL을 평가용 DB에서 돌려 정답 값과 비교 (python -m eval_harness.gold)

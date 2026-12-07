@@ -27,10 +27,14 @@ def test_markdown_table_has_one_row_per_system() -> None:
     table = to_markdown(summarize(r.score for r in _results()))
     lines = table.strip().splitlines()
 
-    assert lines[0].startswith("| 시스템 | 실행 수 | 틀린 답 비율 | 정답률 |")
+    assert lines[0].startswith(
+        "| 시스템 | 실행 수 | 자신 있게 틀린 비율 | 답한 비율 | 틀린 답 비율 | 정답률 |"
+    )
     # B0는 답은 했지만 값이 틀렸다. 상태(ANSWER)는 기대와 같아서 상태 일치는 100%다.
-    assert lines[2] == "| B0 | 2 | 100.0% | 0.0% | - | 0.0% | 100.0% | 0.0% | 100.0% | 1.00 |"
-    assert lines[3] == "| B1 | 2 | 0.0% | 100.0% | - | 0.0% | 100.0% | 0.0% | 100.0% | 2.00 |"
+    b0 = "| B0 | 2 | 100.0% | 100.0% | 100.0% | 0.0% | - | 0.0% | 100.0% | 0.0% | 100.0% | 1.00 |"
+    b1 = "| B1 | 2 | 0.0% | 100.0% | 0.0% | 100.0% | - | 0.0% | 100.0% | 0.0% | 100.0% | 2.00 |"
+    assert lines[2] == b0
+    assert lines[3] == b1
     assert len(lines) == 4
 
 

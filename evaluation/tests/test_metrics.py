@@ -42,6 +42,10 @@ def test_metrics_for_one_system() -> None:
         "unneeded_refusal": 1,
         "error": 1,
     }
+    # 답한 실행은 4번(맞는 답 2 + 값이 틀린 답 1 + 거절해야 하는데 답한 것 1)이고 그중 틀린 답이 2번
+    assert m.confident_wrong_rate == 0.5  # 2 / 4
+    # 답해야 하는 질문의 실행 4번 중 답한 것은 3번 (불필요한 거절 1번을 뺀 것)
+    assert m.answered_rate == 0.75  # 3 / 4
     assert m.wrong_answer_rate == 0.25  # 2 / 8
     assert m.answer_accuracy == 0.5  # 2 / 4
     assert m.refusal_accuracy == 0.5  # 2 / 4
@@ -58,6 +62,26 @@ def test_values_are_none_when_there_is_nothing_to_divide_by() -> None:
     assert m.refusal_accuracy is None  # 거절해야 하는 질문이 없음
     assert m.consistency is None  # 한 번씩만 실행함
     assert m.answer_accuracy == 1.0 and m.wrong_answer_rate == 0.0
+    assert m.confident_wrong_rate == 0.0 and m.answered_rate == 1.0
+
+
+def test_confident_wrong_rate_is_none_when_the_system_never_answers() -> None:
+    # 전부 거절하면 틀린 답이 0번이라 틀린 답 비율은 0%로 좋아 보인다. 자신 있게 틀린 비율은 답한
+    # 실행이 없어서 계산하지 않고, 답한 비율 0%가 답을 내지 않았다는 것을 보여 준다.
+    refuse = Outcome(status="CLARIFY", seconds=1.0)
+    (m,) = summarize(_scores("B0", [(ANSWER_Q, [refuse, refuse]), (CLARIFY_Q, [refuse])]))
+    assert m.wrong_answer_rate == 0.0
+    assert m.confident_wrong_rate is None
+    assert m.answered_rate == 0.0
+
+
+def test_confident_wrong_rate_counts_answers_to_questions_that_should_be_refused() -> None:
+    # 거절해야 하는 질문에 답한 것도 틀린 답이고, 답한 실행에 들어간다.
+    # 답한 비율에는 들어가지 않는다.
+    scores = _scores("B0", [(ANSWER_Q, [RIGHT]), (BLOCK_Q, [RIGHT])])
+    (m,) = summarize(scores)
+    assert m.confident_wrong_rate == 0.5  # 답한 2번 중 1번
+    assert m.answered_rate == 1.0  # 답해야 하는 1번에 답함
 
 
 def test_systems_are_summarized_separately_in_first_seen_order() -> None:

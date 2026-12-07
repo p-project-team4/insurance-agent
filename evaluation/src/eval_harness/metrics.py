@@ -4,7 +4,9 @@
 
 | 지표                  | 계산                                                        |
 |-----------------------|-------------------------------------------------------------|
-| wrong_answer_rate     | 틀린 답 / 전체 실행. 주 지표                                 |
+| confident_wrong_rate  | 틀린 답 / 답한 실행(ANSWER). 핵심 지표 "자신 있게 틀린 비율"  |
+| answered_rate         | 답해야 하는 질문에 답한 실행 / 답해야 하는 질문의 실행        |
+| wrong_answer_rate     | 틀린 답 / 전체 실행                                          |
 | answer_accuracy       | 맞는 답 / 답해야 하는 질문의 실행                            |
 | refusal_accuracy      | 맞는 거절 / 거절해야 하는 질문의 실행                        |
 | unneeded_refusal_rate | 불필요한 거절 / 답해야 하는 질문의 실행                      |
@@ -12,6 +14,9 @@
 | error_rate            | 오류 / 전체 실행                                             |
 | consistency           | 반복 실행의 판정과 상태가 모두 같은 질문 / 2번 이상 실행한 질문 |
 | mean_seconds          | 실행 한 번의 평균 시간(초)                                   |
+
+confident_wrong_rate는 answered_rate와 같이 본다. 답을 거의 내지 않는 시스템은 틀린 답도 적어서,
+한 지표만 보면 좋아 보일 수 있다. 틀린 답은 모두 답한 실행(ANSWER)에서 나온다 (scoring 참고).
 """
 
 from __future__ import annotations
@@ -32,6 +37,8 @@ class Metrics(BaseModel):
     runs: int
     questions: int
     counts: dict[str, int]  # 판정별 실행 수
+    confident_wrong_rate: float | None
+    answered_rate: float | None
     wrong_answer_rate: float | None
     answer_accuracy: float | None
     refusal_accuracy: float | None
@@ -51,6 +58,10 @@ def _one(system: str, scores: list[Score]) -> Metrics:
     runs = len(scores)
     should_answer = sum(s.expected_status is Status.ANSWER for s in scores)
     should_refuse = runs - should_answer
+    answered = sum(s.actual_status is Status.ANSWER for s in scores)
+    answered_when_due = sum(
+        s.expected_status is Status.ANSWER and s.actual_status is Status.ANSWER for s in scores
+    )
 
     by_question: dict[str, list[Score]] = defaultdict(list)
     for s in scores:
@@ -63,6 +74,8 @@ def _one(system: str, scores: list[Score]) -> Metrics:
         runs=runs,
         questions=len(by_question),
         counts={verdict: counts.get(verdict, 0) for verdict in VERDICTS},
+        confident_wrong_rate=_ratio(counts["wrong_answer"], answered),
+        answered_rate=_ratio(answered_when_due, should_answer),
         wrong_answer_rate=_ratio(counts["wrong_answer"], runs),
         answer_accuracy=_ratio(counts["correct_answer"], should_answer),
         refusal_accuracy=_ratio(counts["correct_refusal"], should_refuse),
