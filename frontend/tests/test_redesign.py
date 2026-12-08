@@ -50,6 +50,13 @@ def test_chart_line_for_months_and_bar_for_categories():
     assert chart_spec(reasons) == {"x": 0, "y": 1, "kind": "bar"}
 
 
+def test_no_chart_when_first_column_repeats():
+    # 사고월 × 지급월 집계처럼 첫 열이 겹치면 두 열 차트로는 값이 합쳐 보인다
+    table = {"columns": ["사고월", "지급월", "지급액"],
+             "rows": [["201910", "201910", 600], ["201910", "201911", 400], ["201911", "201911", 300]]}
+    assert chart_spec(table) is None
+
+
 def test_no_chart_for_single_row_or_numbers_only():
     assert chart_spec({"columns": ["사고 건수", "청구 건수"], "rows": [[3, 4]]}) is None
     assert chart_spec({"columns": ["지급월", "지급액"], "rows": [["202404", 1200]]}) is None
@@ -67,7 +74,8 @@ def test_notes_show_returned_rows_truncation_blank_and_disclaimer():
     assert notes["적용 기준"] == "지급 건 단위로 집계"
     assert notes["조회 범위"] == "요청 대상자: 9000101"
     assert notes["반환 행 수"] == "2행 (행 수 상한으로 앞부분만 반환)"
-    assert "0과 다릅니다" in notes["빈 칸(-)"]
+    assert "0과 다르며" in notes["빈 칸(-)"]
+    assert "기록이 없" not in notes["빈 칸(-)"]  # NULL만으로 기록 없음이라고 단정하지 않는다
     assert "판단이 아닙니다" in notes["유의"]
 
 

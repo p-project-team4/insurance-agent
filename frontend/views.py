@@ -228,6 +228,7 @@ def chart_spec(table: dict | None) -> dict | None:
     """표 옆에 작은 차트를 그릴지. {"x": 열 번호, "y": 열 번호, "kind": "line" | "bar"} 또는 None.
 
     - 첫 열이 글자(월·항목)이고, 그 뒤에 숫자 열이 있고, 값이 있는 행이 2개 이상일 때만 그린다.
+    - 첫 열 값이 겹치면(예: 사고월 × 지급월처럼 다른 차원이 더 있는 표) 두 열만으로는 값이 합쳐 보이므로 그리지 않는다.
     - 첫 열이 모두 "YYYYMM"이면 월별 추이(선), 아니면 항목별 분포(막대).
     - 값이 없는 칸(NULL)은 차트에서 빈 점으로 남는다. 0으로 채우지 않는다.
     """
@@ -235,6 +236,9 @@ def chart_spec(table: dict | None) -> dict | None:
         return None
     rows = table["rows"]
     if any(_is_number(r[0]) for r in rows if r):
+        return None
+    firsts = [r[0] for r in rows if r]
+    if len(set(firsts)) != len(firsts):
         return None
     for j in range(1, len(table["columns"])):
         values = [r[j] for r in rows if j < len(r)]
@@ -265,6 +269,6 @@ def table_notes(resp: dict, rules: list[str]) -> list[tuple[str, str]]:
             text += " (행 수 상한으로 앞부분만 반환)"
         lines.append(("반환 행 수", text))
     if has_blank_cell(resp.get("table")):
-        lines.append(("빈 칸(-)", "조건에 맞는 기록이 없어 값을 비워 둔 칸입니다. 0과 다릅니다."))
+        lines.append(("빈 칸(-)", "값이 제공되지 않은 칸(NULL)입니다. 0과 다르며, 원인은 근거 패널의 사유·검증을 함께 확인하세요."))
     lines.append(("유의", "값은 기록된 데이터 기준이며, 사기·지급 여부 판단이 아닙니다."))
     return lines

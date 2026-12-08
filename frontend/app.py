@@ -193,7 +193,11 @@ def render_chart(df: pd.DataFrame, spec: dict):
         chart = alt.Chart(data).mark_bar(color="#0b3a7e").encode(
             y=alt.Y("x:N", title=None, sort=None), x=alt.X("y:Q", title=None))
     st.markdown(section(f"{y} {'월별 추이' if spec['kind'] == 'line' else '분포'}"), unsafe_allow_html=True)
-    st.altair_chart(chart.properties(height=180), width="stretch")
+    chart = chart.properties(height=180)
+    try:  # Streamlit 1.51+ : width, 1.50 : use_container_width (requirements는 1.50 이상)
+        st.altair_chart(chart, width="stretch")
+    except TypeError:
+        st.altair_chart(chart, use_container_width=True)
 
 
 def render_table(table: dict | None, resp: dict | None = None):
