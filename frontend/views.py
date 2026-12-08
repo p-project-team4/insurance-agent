@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 
 from semantic import ir_dimensions
@@ -69,9 +70,14 @@ def fmt_month(value) -> str:
     return f"{value[:4]}.{value[4:]}" if is_month(value) else ("-" if value is None else str(value))
 
 
+def is_blank(value) -> bool:
+    """값이 없는 칸: None, 그리고 표로 바꿀 때 None이 바뀐 NaN."""
+    return value is None or (isinstance(value, float) and math.isnan(value))
+
+
 def fmt_value(value) -> str:
-    """정수·실수는 천 단위 쉼표, 그 밖은 글자 그대로."""
-    if value is None:
+    """정수·실수는 천 단위 쉼표, 값이 없으면 "-" (0과 구분), 그 밖은 글자 그대로."""
+    if is_blank(value):
         return "-"
     if isinstance(value, bool):
         return str(value)
@@ -202,3 +208,63 @@ def history_rows(messages: list[dict]) -> list[dict]:
             rows.append({"idx": i, "at": m.get("at", ""), "question": last_q, "status": r.get("status"),
                          "reason_code": r.get("reason_code"), "request_id": r.get("request_id")})
     return rows
+
+
+# ---------------- 결과 카드: 표 옆 차트, 표 아래 Note ----------------
+
+BLOCKED_QUESTION = "차단된 요청 (질문 원문 비노출)"
+
+
+def card_question(question: str | None, status: str | None) -> str:
+    """질의 카드 제목. 차단된 요청은 식별정보가 있을 수 있어 원문을 보여주지 않는다 (회신 보고서와 같은 규칙)."""
+    return BLOCKED_QUESTION if status == "BLOCK" else (question or "")
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and not is_blank(value)
+
+
+def chart_spec(table: dict | None) -> dict | None:
+    """표 옆에 작은 차트를 그릴지. {"x": 열 번호, "y": 열 번호, "kind": "line" | "bar"} 또는 None.
+
+    - 첫 열이 글자(월·항목)이고, 그 뒤에 숫자 열이 있고, 값이 있는 행이 2개 이상일 때만 그린다.
+    - 첫 열이 모두 "YYYYMM"이면 월별 추이(선), 아니면 항목별 분포(막대).
+    - 값이 없는 칸(NULL)은 차트에서 빈 점으로 남는다. 0으로 채우지 않는다.
+    """
+    if not table or not table.get("rows") or len(table["columns"]) < 2:
+        return None
+    rows = table["rows"]
+    if any(_is_number(r[0]) for r in rows if r):
+        return None
+    for j in range(1, len(table["columns"])):
+        values = [r[j] for r in rows if j < len(r)]
+        if all(_is_number(v) or is_blank(v) for v in values) and sum(_is_number(v) for v in values) >= 2:
+            kind = "line" if all(is_month(r[0]) for r in rows if r) else "bar"
+            return {"x": 0, "y": j, "kind": kind}
+    return None
+
+
+def has_blank_cell(table: dict | None) -> bool:
+    return bool(table and any(is_blank(v) for r in table.get("rows") or [] for v in r))
+
+
+def table_notes(resp: dict, rules: list[str]) -> list[tuple[str, str]]:
+    """표 아래 Note 줄: [(라벨, 내용), ...]. 응답에 있는 값만 쓴다.
+
+    rules: 사람이 읽는 적용 기준 문장 (semantic.engine_rules 결과).
+    """
+    ev = resp.get("evidence") or {}
+    lines = []
+    if rules:
+        lines.append(("적용 기준", " · ".join(rules)))
+    if ev.get("scope"):
+        lines.append(("조회 범위", " · ".join(f"{k}: {v}" for k, v in ev["scope"].items())))
+    if ev.get("row_count") is not None:
+        text = f"{ev['row_count']:,}행"
+        if ev.get("truncated"):
+            text += " (행 수 상한으로 앞부분만 반환)"
+        lines.append(("반환 행 수", text))
+    if has_blank_cell(resp.get("table")):
+        lines.append(("빈 칸(-)", "조건에 맞는 기록이 없어 값을 비워 둔 칸입니다. 0과 다릅니다."))
+    lines.append(("유의", "값은 기록된 데이터 기준이며, 사기·지급 여부 판단이 아닙니다."))
+    return lines
