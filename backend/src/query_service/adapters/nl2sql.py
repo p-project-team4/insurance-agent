@@ -32,19 +32,16 @@ if TYPE_CHECKING:  # 타입 표시용. 실행할 때는 import하지 않는다.
 
 
 def readonly_executor() -> Executor:
-    """읽기 전용 계정으로 붙는 PostgresExecutor. 접속 대기 시간(connect_timeout)을 꼭 건다.
+    """읽기 전용 계정으로 붙는 엔진 기본 실행기(PostgresExecutor).
 
-    엔진 기본 실행기는 connect_timeout이 없어서, DB가 꺼져 있으면 (특히 Windows에서) 접속을
-    끝없이 기다려 요청이 멈춘다. 그래서 backend가 같은 읽기 전용 DSN에 대기 시간만 붙여 넘긴다.
-    시간이 지나면 엔진이 EngineError(ENGINE_DB_UNAVAILABLE)로 바꿔 올린다.
+    접속 대기 시간은 엔진이 건다(#55). backend는 자기 설정값
+    (QUERY_SERVICE_DB_CONNECT_TIMEOUT, 기본 5초)만 숫자로 넘긴다.
+    DB가 꺼져 있으면 그 시간 뒤에 엔진이 EngineError(ENGINE_DB_UNAVAILABLE)로 올린다.
+    접속 정보(DSN)는 엔진이 POSTGRES_* 환경변수 또는 .env에서 직접 읽는다.
     """
-    import psycopg
-    from nl2sql_core.config import get_settings
     from nl2sql_core.engine import PostgresExecutor
 
-    dsn = get_settings().readonly_dsn()  # 비밀번호가 들어 있으니 로그에 남기지 않는다
-    timeout = config.DB_CONNECT_TIMEOUT_SECONDS
-    return PostgresExecutor(lambda: psycopg.connect(dsn, connect_timeout=timeout))
+    return PostgresExecutor(connect_timeout_seconds=config.DB_CONNECT_TIMEOUT_SECONDS)
 
 
 class Nl2SqlEngineAdapter:
