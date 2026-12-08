@@ -236,3 +236,61 @@ def test_validation_flag_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv("QUERY_SERVICE_ENABLE_RESULT_VALIDATION")
         importlib.reload(config)
     assert config.ENABLE_RESULT_VALIDATION is True
+
+
+# ---------------------------------------------------------------- 한도 초과 시 감사 로그 (#47)
+def _audit_record(service: QueryService, caplog: pytest.LogCaptureFixture, session_id: str):
+    import json
+    import logging
+
+    with caplog.at_level(logging.INFO, logger="query_service.audit"):
+        resp, state = ask(service, session_id)
+    return resp, state, json.loads(caplog.records[-1].getMessage())
+
+
+def test_exhausted_turn_logs_last_ir_and_sql(caplog: pytest.LogCaptureFixture) -> None:
+    """한도 초과로 끝나도 감사 로그에는 마지막 시도의 IR과 SQL이 남는다."""
+    engine = ScriptedEngine(BAD)
+    resp, state, record = _audit_record(make_service(engine), caplog, "log47")
+    assert resp.status == "ABSTAIN" and resp.reason_code == "ABSTAIN_RESULT_INVALID"
+    # 응답 evidence에는 지금처럼 확정 못 한 IR·SQL을 내보내지 않는다
+    assert resp.evidence.sql is None and resp.evidence.query_ir is None
+    last = record["last_attempt"]
+    assert last["stage"] == "validation"
+    assert last["sql"] == "SELECT"
+    assert last["query_ir"]["metrics"]  # 마지막으로 시도한 Query IR
+    assert record["query_ir"] is None and record["sql"] is None  # 확정 결과 칸은 그대로 비움
+
+
+def test_exhausted_precheck_logs_last_attempt(caplog: pytest.LogCaptureFixture) -> None:
+    fail = EngineResult(
+        status=EngineStatus.RETRY, reason_code="PRECHECK_FORBIDDEN_COLUMN", sql="SELECT x"
+    )
+    _, _, record = _audit_record(make_service(ScriptedEngine(fail)), caplog, "log47p")
+    assert record["last_attempt"]["stage"] == "precheck"
+    assert record["last_attempt"]["sql"] == "SELECT x"
+    assert record["last_attempt"]["query_ir"] is not None
+
+
+def test_semantic_exhaustion_without_ir_logs_none(caplog: pytest.LogCaptureFixture) -> None:
+    """IR을 만들기 전에 실패한 경우(시맨틱 실패)도 로그가 깨지지 않는다."""
+    from query_service.ports import Interpretation
+
+    class FailingInterpreter(MockInterpreter):
+        def interpret(self, *args, **kwargs):
+            return Interpretation(status="RETRY", message="해석 형식 확인")
+
+    components = mock_components()
+    components.interpreter = FailingInterpreter()
+    resp, _, record = _audit_record(QueryService(components), caplog, "log47s")
+    assert resp.reason_code == "ABSTAIN_SEMANTIC"
+    assert record["last_attempt"] == {"stage": "semantic", "query_ir": None, "sql": None}
+
+
+def test_last_attempt_is_cleared_on_next_turn(caplog: pytest.LogCaptureFixture) -> None:
+    engine = ScriptedEngine(BAD, BAD, BAD, GOOD)
+    service = make_service(engine)
+    _audit_record(service, caplog, "log47n")
+    resp, _, record = _audit_record(service, caplog, "log47n")
+    assert resp.status == "ANSWER"
+    assert record["last_attempt"] is None
