@@ -21,6 +21,9 @@ from ui_extras import (clear_report, init_report_state, render_add_to_report,
 
 st.set_page_config(page_title="보험 조사 지원", page_icon="🔎", layout="wide")
 
+# 시연용 요청 대상자 (모의DB에 있는 숫자 가명 차주번호 join_sn). README "시연용 요청 대상자" 참고.
+DEMO_TARGET = "9000101"
+
 STATUS_STYLE = {
     "ANSWER": ("답변", "green"),
     "CLARIFY": ("재질문", "orange"),
@@ -72,7 +75,7 @@ def select_answer(idx: int):
 def send(question: str):
     st.session_state.messages.append({"role": "user", "text": question})
     with st.spinner("조회 중..."):
-        resp = ask(st.session_state.session_id, question, st.session_state.target)
+        resp = ask(st.session_state.session_id, question, st.session_state.target.strip())
     st.session_state.messages.append({"role": "assistant", "resp": resp, "at": datetime.now().strftime("%H:%M:%S")})
     st.session_state.selected = len(st.session_state.messages) - 1
 
@@ -80,11 +83,13 @@ def send(question: str):
 # ---------------- 사이드바 ----------------
 with st.sidebar:
     st.header("조사 설정")
-    st.text_input("요청 대상자 (가명 ID)", value="A", key="target", on_change=on_target_change,
+    st.text_input("요청 대상자 (가명 ID)", value=DEMO_TARGET, key="target", on_change=on_target_change,
                   help="영문·숫자·한글·-·_ 1~20자. 바꾸면 새 조사로 시작합니다.")
     target_ok = is_valid_target(st.session_state.target)
     if not target_ok:
         st.error("대상자 ID는 영문·숫자·한글·-·_ 1~20자로 입력하세요.")
+    elif API_URL and not st.session_state.target.strip().isdigit():
+        st.warning("실제 엔진은 숫자 가명 ID(가명 차주번호)만 조회할 수 있습니다.")
     if st.button("새 조사 시작", width="stretch"):
         reset()
         st.rerun()
@@ -272,7 +277,8 @@ def render_evidence(resp: dict):
 top_bar = st.container()  # 요청 건 바: 질문 처리 후 채움
 chat_col, ev_col = st.columns([3, 2], gap="large")
 
-question = st.chat_input("질문을 입력하세요 (예: A 최근 사고 몇 건이야?)", disabled=not target_ok,
+example_target = st.session_state.target.strip() if target_ok else DEMO_TARGET
+question = st.chat_input(f"질문을 입력하세요 (예: {example_target} 최근 사고 몇 건이야?)", disabled=not target_ok,
                          max_chars=QUESTION_MAX_LEN)
 if st.session_state.pending:
     question, st.session_state.pending = st.session_state.pending, None
