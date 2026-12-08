@@ -241,7 +241,6 @@ def test_dynamic_follow_up_and_retry_pass_only_logical_context():
         {"status": "RESOLVED", "clarification": "어느 쪽인가요?"},
         {"status": "BLOCK", "reason": " "},
         {"status": "ABSTAIN", "reason": "미지원", "metrics": ["paid_amount_sum"]},
-        {"status": "RESOLVED", "metrics": ["accident_count"], "inherit": ["metrics"]},
         {"status": "RESOLVED", "time_expression": {"kind": "this_year", "value": 1}},
         {
             "status": "RESOLVED",
@@ -252,6 +251,14 @@ def test_dynamic_follow_up_and_retry_pass_only_logical_context():
 def test_invalid_structured_outputs(fields):
     with pytest.raises(ValidationError):
         InterpretedIntent.model_validate(fields)
+
+
+def test_explicit_inherited_metric_is_invalid_on_a_confirmed_initial_request():
+    candidate = InterpretedIntent(
+        status="RESOLVED", metrics=["accident_count"], inherit=["metrics"]
+    )
+    with pytest.raises(ValidationError, match="inherit_reference_missing"):
+        InterpretedIntent.validate_for_request(candidate, reference=None)
 
 
 def test_business_examples_conform_to_actual_output_schema():
@@ -415,6 +422,411 @@ def test_wire_period_preserves_domain_intent(period):
     }
     wire = _ClaudeIntent.model_validate_json(wire_json(**fields), strict=True)
     assert wire.to_domain() == InterpretedIntent(**fields)
+
+
+PREVIOUS = QueryIR(
+    subject=INSURANCE_SAMPLE.target_id,
+    metrics=["accident_count", "claim_count"],
+    dimensions=["accident_month"],
+    group_by=["accident_month"],
+    role="victim",
+    period={"start": "2019-01", "end": "2019-12", "date_type": "accident_month"},
+)
+INHERITED = {
+    "metrics": PREVIOUS.metrics,
+    "dimensions": PREVIOUS.dimensions,
+    "group_by": PREVIOUS.group_by,
+    "role": PREVIOUS.role,
+    "time_dimension": PREVIOUS.period.date_type,
+}
+
+
+def _wire_output(**fields):
+    # Set invalid combinations on the wire without constructing a domain intent.
+    values = json.loads(wire_json(status="RESOLVED"))
+    period = fields.pop("time_expression", {})
+    values["time_expression"].update(period)
+    return {**values, **fields}
+
+
+def _resolve_wire(client, body, request=INSURANCE_SAMPLE):
+    client.messages.create.return_value = SimpleNamespace(
+        stop_reason="end_turn",
+        content=[SimpleNamespace(type="text", text=json.dumps(body))],
+    )
+    return resolve(
+        request, claude_interpreter("fixture", mock_data_only=True, client=client)
+    )
+
+
+def _resolve_return_shape(shape, fields, request):
+    if shape == "claude":
+        pytest.importorskip("anthropic")
+        return _resolve_wire(Mock(), _wire_output(**fields), request)
+    if shape == "typed":
+        return resolve(request, lambda *_: InterpretedIntent(**fields))
+    return resolve(request, lambda *_: fields)
+
+
+@pytest.mark.parametrize("shape", ["dict", "typed", "claude"])
+@pytest.mark.parametrize("edit", ["period", "group"])
+def test_pending_edit_uses_server_evidence_for_every_return_shape(shape, edit):
+    from semantic_layer.clarification import ClarificationPrompt, PendingClarification
+    from semantic_layer.intent import IntentConditions
+
+    pending = PendingClarification(
+        target_id=PREVIOUS.subject,
+        original_question="2018년 피보험자 사고 건수는?",
+        prompt=ClarificationPrompt(message="어느 범위로 볼까요?"),
+        conditions=IntentConditions(
+            metrics=["accident_count"],
+            role="insured",
+            group_by=["accident_month"] if edit == "group" else [],
+            time_expression={"kind": "year", "year": 2018},
+        ),
+    )
+    if edit == "period":
+        question = "2018년 9월로 좁혀 줘"
+        change = {
+            "time_expression": {"kind": "inherit"},
+            "changed_conditions": ["time_expression"],
+        }
+        start = end = "2018-09"
+    else:
+        question = "월별 구분 없이 전체 합계로 보여 줘"
+        change = {"inherit": ["group_by"], "changed_conditions": ["group_by"]}
+        start, end = "2018-01", "2018-12"
+    request = SemanticRequest(
+        question=question,
+        target_id=PREVIOUS.subject,
+        pending_clarification=pending,
+        previous_ir=PREVIOUS,
+    )
+    before = request.model_dump()
+    result = _resolve_return_shape(
+        shape, {"status": "RESOLVED", "pending_action": "continue", **change}, request
+    )
+    assert result.status == "RESOLVED"
+    assert result.query_ir == QueryIR(
+        subject=PREVIOUS.subject,
+        role="insured",
+        metrics=["accident_count"],
+        period={"start": start, "end": end, "date_type": "accident_month"},
+    )
+    assert request.model_dump() == before
+
+
+@pytest.mark.parametrize("shape", ["dict", "typed", "claude"])
+@pytest.mark.parametrize("field", list(INHERITED))
+def test_clarify_inheritance_checks_values_before_checkpoint(shape, field):
+    fields = {
+        "status": "CLARIFY",
+        "clarification": "어느 기간인가요?",
+        "inherit": [field],
+        field: INHERITED[field],
+    }
+    request = SemanticRequest(
+        target_id=PREVIOUS.subject,
+        previous_ir=PREVIOUS,
+        question="피해자 청구 건수와 사고 건수를 사고월 기준으로 사고월별로 알려 줘",
+    )
+    match = _resolve_return_shape(shape, fields, request)
+    assert match.status == "CLARIFY" and match.query_ir is None
+    assert getattr(match.pending_conditions, field) == INHERITED[field]
+
+    different = {
+        "metrics": list(reversed(PREVIOUS.metrics)),
+        "dimensions": ["payment_month"],
+        "group_by": ["payment_month"],
+        "role": "insured",
+        "time_dimension": "payment_month",
+    }
+    conflict = _resolve_return_shape(
+        shape, {**fields, field: different[field]}, request
+    )
+    assert (
+        conflict.status == "RETRY" and f"{field} [inherit_overlap]" in conflict.reason
+    )
+    assert conflict.pending_conditions is conflict.query_ir is None
+
+
+@pytest.mark.parametrize("shape", ["dict", "typed", "claude"])
+def test_initial_resolved_change_and_inherit_cannot_skip_validation(shape):
+    fields = {
+        "status": "RESOLVED",
+        "pending_action": "new_question",
+        "changed_conditions": ["group_by"],
+        "inherit": ["group_by"],
+    }
+    result = _resolve_return_shape(shape, fields, INSURANCE_SAMPLE)
+    assert result.status == "RETRY" and "group_by [inherit_changed]" in result.reason
+    assert result.pending_conditions is result.query_ir is None
+
+
+@pytest.mark.parametrize("shape", ["dict", "typed", "claude"])
+def test_equal_resolved_slots_and_pending_restatement_across_shapes(shape):
+    from semantic_layer.clarification import ClarificationPrompt, PendingClarification
+    from semantic_layer.intent import IntentConditions
+
+    request = SemanticRequest(
+        target_id=PREVIOUS.subject,
+        previous_ir=PREVIOUS,
+        question="이전과 같은 조건으로 다시 보여 줘",
+    )
+    fields = {
+        "status": "RESOLVED",
+        "role": "victim",
+        "inherit": ["metrics", "role", "time_dimension"],
+        "time_expression": {"kind": "inherit"},
+    }
+    previous = _resolve_return_shape(shape, fields, request)
+    assert previous.status == "RESOLVED"
+    assert previous.query_ir == PREVIOUS.model_copy(
+        update={"group_by": [], "dimensions": []}
+    )
+    pending = PendingClarification(
+        target_id=PREVIOUS.subject,
+        original_question="피보험자 사고 건수는?",
+        prompt=ClarificationPrompt(message="어느 기간인가요?"),
+        conditions=IntentConditions(role="insured", metrics=["accident_count"]),
+    )
+    request = request.model_copy(
+        update={"pending_clarification": pending, "question": "피보험자로 2018년 9월"}
+    )
+    result = _resolve_return_shape(
+        shape,
+        {
+            "status": "RESOLVED",
+            "pending_action": "continue",
+            "role": "insured",
+            "inherit": ["role"],
+            "changed_conditions": ["role", "time_expression"],
+        },
+        request,
+    )
+    assert result.status == "RESOLVED"
+    assert result.query_ir == QueryIR(
+        subject=PREVIOUS.subject,
+        role="insured",
+        metrics=["accident_count"],
+        period={"date_type": "accident_month", "start": "2018-09", "end": "2018-09"},
+    )
+
+
+def test_clarify_exact_restatement_still_needs_user_evidence():
+    request = SemanticRequest(
+        target_id=PREVIOUS.subject, question="청구 건수는?", previous_ir=PREVIOUS
+    )
+    fields = {
+        "status": "CLARIFY",
+        "clarification": "어느 기간인가요?",
+        "role": "victim",
+        "inherit": ["role"],
+        "metrics": ["claim_count"],
+    }
+    result = _resolve_return_shape("claude", fields, request)
+    assert result.status == "CLARIFY" and result.pending_conditions.role is None
+    assert result.pending_conditions.metrics == ["claim_count"]
+
+
+@pytest.mark.parametrize("pending_action", ["", "continue", "new_question", "cancel"])
+def test_exact_claude_duplicates_match_clean_output_and_preserve_inputs(
+    claude_sdk, pending_action
+):
+    previous = PREVIOUS.model_copy(deep=True)
+    before = previous.model_dump()
+    clean = _wire_output(
+        inherit=list(INHERITED),
+        time_expression={"kind": "inherit"},
+        pending_action=pending_action,
+    )
+    verbose = {**clean, **INHERITED}
+    dto = _ClaudeIntent.model_validate_json(json.dumps(verbose), strict=True)
+    canonical = dto.canonicalized(previous)
+    assert canonical.canonicalized(previous) == canonical
+    assert canonical.model_dump() == clean
+    assert dto.model_dump() == verbose
+    assert canonical.to_domain(previous=previous).inherit == list(INHERITED)
+
+    request = INSURANCE_SAMPLE.model_copy(
+        update={"previous_ir": previous, "question": "그 조건 그대로 다시 보여 줘"}
+    )
+    assert _resolve_wire(Mock(), verbose, request).query_ir == previous
+    assert _resolve_wire(Mock(), clean, request).query_ir == previous
+    assert previous.model_dump() == before
+    assert dto.model_dump() == verbose
+
+
+@pytest.mark.parametrize("inherit_basis", [True, False])
+@pytest.mark.usefixtures("claude_sdk")
+def test_claude_inherits_non_default_basis_or_uses_an_explicit_change(inherit_basis):
+    previous = PREVIOUS.model_copy(update={"metrics": ["paid_amount_sum"]})
+    request = INSURANCE_SAMPLE.model_copy(update={"previous_ir": previous})
+    output = _wire_output(
+        time_expression={"kind": "inherit"},
+        time_dimension="accident_month" if inherit_basis else "payment_month",
+        inherit=["metrics", "group_by", "dimensions", "role"]
+        + (["time_dimension"] if inherit_basis else []),
+        changed_conditions=[] if inherit_basis else ["time_dimension"],
+    )
+    result = _resolve_wire(Mock(), output, request)
+    expected_period = previous.period.model_copy(
+        update={"date_type": output["time_dimension"]}
+    )
+    assert result.status == "RESOLVED"
+    assert result.query_ir == previous.model_copy(update={"period": expected_period})
+
+
+@pytest.mark.parametrize(
+    "field,explicit",
+    [
+        ("metrics", ["claim_count", "accident_count"]),
+        ("dimensions", ["payment_month", "accident_month"]),
+        ("group_by", ["payment_month", "accident_month"]),
+        ("role", "insured"),
+        ("time_dimension", "payment_month"),
+    ],
+)
+@pytest.mark.usefixtures("claude_sdk")
+def test_claude_distinct_values_and_reordered_arrays_are_not_duplicates(
+    field, explicit
+):
+    previous = PREVIOUS
+    if field in ("dimensions", "group_by"):
+        previous = PREVIOUS.model_copy(update={field: list(reversed(explicit))})
+    request = INSURANCE_SAMPLE.model_copy(update={"previous_ir": previous})
+    output = _wire_output(inherit=[field], **{field: explicit})
+    result = _resolve_wire(Mock(), output, request)
+    assert result.status == "RETRY" and result.query_ir is None
+    assert f"{field} [inherit_overlap]" in result.reason
+
+
+@pytest.mark.parametrize("field", list(INHERITED))
+@pytest.mark.parametrize("pending_action", ["", "continue", "new_question", "cancel"])
+@pytest.mark.usefixtures("claude_sdk")
+def test_claude_rejects_conflicting_changed_condition(field, pending_action):
+    request = INSURANCE_SAMPLE.model_copy(update={"previous_ir": PREVIOUS})
+    explicit = {field: INHERITED[field]} if not pending_action else {}
+    result = _resolve_wire(
+        Mock(),
+        _wire_output(
+            inherit=[field],
+            changed_conditions=[field],
+            pending_action=pending_action,
+            **explicit,
+        ),
+        request,
+    )
+    assert result.status == "RETRY" and result.query_ir is None
+    assert f"{field} [inherit_changed]" in result.reason
+
+
+@pytest.mark.parametrize("has_previous", [False, True])
+@pytest.mark.usefixtures("claude_sdk")
+def test_claude_ignores_attempted_period_as_an_inheritance_source(has_previous):
+    request = INSURANCE_SAMPLE.model_copy(
+        update={
+            "previous_ir": PREVIOUS.model_copy(update={"period": None})
+            if has_previous
+            else None,
+            "attempted_ir": PREVIOUS,
+        }
+    )
+    output = _wire_output(inherit=["time_dimension"], time_dimension="accident_month")
+    result = _resolve_wire(Mock(), output, request)
+    assert (
+        result.status == "RETRY"
+        and result.query_ir is None
+        and result.attempted_ir is None
+    )
+    assert "time_dimension [inherit_reference_missing]" in result.reason
+
+
+@pytest.mark.usefixtures("claude_sdk")
+def test_claude_distinguishes_missing_and_conflicting_references_in_one_output():
+    previous = PREVIOUS.model_copy(update={"period": None, "group_by": []})
+    request = INSURANCE_SAMPLE.model_copy(update={"previous_ir": previous})
+    output = _wire_output(
+        inherit=["time_dimension", "group_by", "role"],
+        time_dimension="accident_month",
+        group_by=["accident_month"],
+        role="insured",
+    )
+    result = _resolve_wire(Mock(), output, request)
+    assert result.status == "RETRY" and result.query_ir is None
+    assert "time_dimension [inherit_reference_missing]" in result.reason
+    assert "group_by [inherit_reference_missing]" in result.reason
+    assert "role [inherit_overlap]" in result.reason
+
+
+@pytest.mark.parametrize(
+    "endpoints",
+    [{"start": "2018-09"}, {"end": "2018-09"}, {"start": "2018-09", "end": "2018-09"}],
+)
+@pytest.mark.usefixtures("claude_sdk")
+def test_month_duplicates_are_idempotent_and_match_exact_month_ir(endpoints):
+    clean = _wire_output(
+        metrics=["claim_count"], time_expression={"kind": "month", "month": "2018-09"}
+    )
+    separate = dict(clean, time_expression={**clean["time_expression"], **endpoints})
+    dto = _ClaudeIntent.model_validate_json(json.dumps(separate), strict=True)
+    canonical = dto.canonicalized(None)
+    assert canonical.model_dump() == clean
+    assert canonical.canonicalized(None) == canonical
+    detailed_ir = _resolve_wire(Mock(), separate).query_ir
+    assert detailed_ir == _resolve_wire(Mock(), clean).query_ir
+    assert detailed_ir.period.start == detailed_ir.period.end == "2018-09"
+    assert dto.model_dump() == separate
+
+
+@pytest.mark.parametrize(
+    "period,field,code",
+    [
+        ({"start": "2018-08"}, "start", "unused_period_field"),
+        ({"start": "2018-09", "end": "2018-10"}, "end", "unused_period_field"),
+        ({"month": "2018-13", "end": "2018-13"}, "month", "invalid_month"),
+        ({"month": ""}, "month", "string_pattern_mismatch"),
+        ({"start": "2018-09", "year": 2018}, "year", "unused_period_field"),
+        ({"end": "2018-09", "value": 1}, "value", "unused_period_field"),
+        ({"start": "2018-09", "year": False}, "year", "int_type"),
+        ({"end": "2018-09", "value": "0"}, "value", "int_type"),
+        ({"end": None}, "end", "string_type"),
+        (
+            {"kind": "range", "start": "2018-09", "end": "2018-09"},
+            "month",
+            "unused_period_field",
+        ),
+        ({"kind": "year", "year": 2018}, "month", "unused_period_field"),
+        ({"kind": "recent_months", "value": 1}, "month", "unused_period_field"),
+        ({"kind": "this_month"}, "month", "unused_period_field"),
+        ({"kind": "last_year"}, "month", "unused_period_field"),
+        ({"kind": "this_year"}, "month", "unused_period_field"),
+        ({"kind": "inherit"}, "month", "unused_period_field"),
+        ({"kind": ""}, "month", "unused_period_field"),
+    ],
+)
+@pytest.mark.usefixtures("claude_sdk")
+def test_month_and_other_period_conflicts_still_require_a_retry(period, field, code):
+    output = _wire_output(
+        metrics=["claim_count"],
+        time_expression={"kind": "month", "month": "2018-09", **period},
+    )
+    result = _resolve_wire(Mock(), output)
+    assert result.status == "RETRY" and result.query_ir is None
+    assert f"time_expression.{field} [{code}]" in result.reason
+
+
+@pytest.mark.parametrize("missing", ["kind", "month", "start", "end", "year", "value"])
+@pytest.mark.usefixtures("claude_sdk")
+def test_period_wire_fields_remain_required(missing):
+    output = _wire_output(
+        metrics=["claim_count"],
+        time_expression={"kind": "month", "month": "2018-09", "start": "2018-09"},
+    )
+    del output["time_expression"][missing]
+    result = _resolve_wire(Mock(), output)
+    assert result.status == "RETRY" and result.query_ir is None
+    assert f"time_expression.{missing} [missing]" in result.reason
 
 
 @pytest.mark.parametrize(
