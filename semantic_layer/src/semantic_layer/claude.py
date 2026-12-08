@@ -298,9 +298,10 @@ def claude_interpreter(
         # Check the stop reason on the raw message before attempting JSON validation.
         message = client.messages.create(
             model=model,
-            max_tokens=1024,
+            max_tokens=4096,
             system=f"{prompt}\n\n{_WIRE_INSTRUCTIONS}",
             messages=[{"role": "user", "content": payload}],
+            thinking={"type": "disabled"},
             output_config=output_configs[prompt.catalog_dir],
         )
         if message.stop_reason == "end_turn":
