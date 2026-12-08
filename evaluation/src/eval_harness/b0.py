@@ -17,7 +17,8 @@ B0가 받지 않는 것
 
 호출 방식과 규칙은 semantic_layer.claude, query_service.judge.claude 와 같다.
 - 모의 데이터 전용 환경(mock_data_only=True)에서만 만들 수 있다. 이 값은 부르는 쪽이 주는
-  것이라서, 연결된 DB에 든 것이 가상 사례 데이터와 같은지도 직접 확인한다 (b0_system).
+  것이라서, 연결된 DB와 계정으로 닿을 수 있는 것이 가상 사례 데이터뿐인지 직접 확인한다
+  (b0_system, eval_harness.prepare_db.boundary_problems).
 - 응답이 잘렸거나(stop_reason이 end_turn이 아님) 형식이 다르면 ERROR로 남긴다.
 - API 연결 오류 같은 예외는 잡지 않는다. 실행기(runner)가 ERROR로 기록한다.
 
@@ -37,6 +38,7 @@ from insurance_common import Status
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from eval_harness.models import Outcome
+from eval_harness.prepare_db import NotScenarioData
 
 REPO = Path(__file__).resolve().parents[3]  # evaluation/src/eval_harness → 저장소 루트
 # 프롬프트에 그대로 넣는 테이블 정의 (#27의 완료 조건)
@@ -233,8 +235,12 @@ class B0System:
         self.output_config = output_config if output_config is not None else _output_config()
         # 대화(session_id)별로 앞 질문과 그때 B0가 낸 응답을 기억한다. 조회 결과는 넣지 않는다.
         self._history: dict[str, list[tuple[str, str]]] = {}
+        # 실행 도중에 DB가 확인한 것과 달라졌으면 그 이유. 그 뒤로는 Claude를 부르지 않는다.
+        self._stopped: str | None = None
 
     def ask(self, session_id: str, question: str, target: str | None) -> Outcome:
+        if self._stopped is not None:
+            raise NotScenarioData(self._stopped)
         if _PRIVATE_VALUE.search(question):
             # 식별정보처럼 보이는 값이 든 질문은 Claude로 보내지 않고 막는다.
             return Outcome(status=Status.BLOCK, reason_code="B0_PRIVATE_VALUE")
@@ -284,6 +290,9 @@ class B0System:
         detail["uses_target"] = uses_target
         try:
             output = self.executor.execute(statement, params)
+        except NotScenarioData as error:
+            self._stopped = str(error)  # 남은 질문은 Claude를 부르지 않고 오류로 끝낸다
+            raise
         except Exception as error:  # noqa: BLE001  SQL이 틀렸을 때도 평가는 계속한다
             # 오류 메시지에는 SQL이나 값이 섞일 수 있어서 종류만 남긴다.
             detail.update(error="SqlFailed", kind=type(error).__name__)
@@ -307,10 +316,12 @@ def b0_system(
     executor가 없으면 평가용 DB의 읽기 전용 계정으로 실행기를 만든다. 접속 정보는
     환경변수 POSTGRES_* 에서 읽고, 없는 값은 agent/.env 에서 읽는다.
 
-    이때 연결된 DB에 든 것이 가상 사례 데이터와 같은지 먼저 확인하고, 다르면 NotScenarioData를
-    낸다. mock_data_only는 부르는 쪽이 주는 값이라서 그것만으로는 어떤 DB에 연결됐는지 알 수
-    없다. B0가 쓴 SQL에는 대상자 조건이 강제되지 않고 조회 결과가 결과 파일에 남으므로, 다른
-    데이터가 든 DB에서는 실행하지 않는다. executor를 직접 넘기면 확인하지 않는다 (테스트용).
+    이때 연결된 DB와 계정이 B0 실행 조건에 맞는지 먼저 확인하고, 맞지 않으면 NotScenarioData를
+    낸다 (조건은 eval_harness.prepare_db.boundary_problems). mock_data_only는 부르는 쪽이 주는
+    값이라서 그것만으로는 어떤 DB에 연결됐는지 알 수 없다. B0가 쓴 SQL은 계정이 읽을 수 있는
+    것을 무엇이든 읽을 수 있고 조회 결과가 결과 파일에 남으므로, 계정으로 닿을 수 있는 것이 가상
+    사례 데이터뿐일 때만 실행한다. SQL을 실행하는 연결도 확인한 것과 같은 곳인지 매번 본다.
+    executor를 직접 넘기면 확인하지 않는다 (테스트용).
     """
     if mock_data_only is not True:
         raise ValueError("Claude는 모의 데이터 전용 환경에서만 사용할 수 있습니다.")
@@ -320,19 +331,12 @@ def b0_system(
         from nl2sql_core.engine.executor import PostgresExecutor
 
         from eval_harness.gold import dsn_from_env
-        from eval_harness.prepare_db import NotScenarioData, matches_scenario_data
+        from eval_harness.prepare_db import verified_connect
 
         dsn = dsn_from_env()
-        with psycopg.connect(dsn) as conn:
-            same = matches_scenario_data(conn)
-        if not same:
-            raise NotScenarioData(
-                "연결된 DB에 든 데이터가 가상 사례 데이터와 달라서 B0를 실행하지 않습니다. "
-                "평가용 DB에 연결했는지 확인하고, 'python -m eval_harness.prepare_db'로 "
-                "사례 데이터를 준비한 뒤 다시 실행하세요."
-            )
+        connect = verified_connect(lambda: psycopg.connect(dsn))
         executor = PostgresExecutor(
-            lambda: psycopg.connect(dsn),
+            connect,
             timeout_seconds=QUERY_TIMEOUT_SECONDS,
             max_rows=QUERY_MAX_ROWS,
         )

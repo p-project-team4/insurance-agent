@@ -2,8 +2,13 @@
 
 실행 (evaluation/ 에서):
 
-    python -m eval_harness.cli                      # B0, B1, B2를 질문마다 3번씩
+    python -m eval_harness.cli                         # B1, B2를 질문마다 3번씩
+    python -m eval_harness.cli --systems B0 B1 B2      # B0까지 세 시스템을 비교
     python -m eval_harness.cli --systems B0 --repeats 1 --only a01 a06 c01   # 조금만 돌려 보기
+
+B0는 --systems에 직접 적을 때만 실행한다. B0는 테이블 정의를 Claude로 보내고, Claude가 쓴 SQL을
+실행하기 때문에 평가용 DB 조건을 따로 확인한다 (eval_harness.prepare_db.boundary_problems).
+조건에 맞지 않으면 어떤 시스템도 실행하지 않고 멈춘다. B1, B2만 실행할 때는 이 확인이 없다.
 
 필요한 것
 - ANTHROPIC_API_KEY 환경변수 (B0, 해석기, Judge가 Claude를 부른다)
@@ -38,6 +43,7 @@ DEFAULT_QUESTIONS = Path(__file__).resolve().parents[2] / "questions" / "eval-v1
 DEFAULT_MODEL = "claude-haiku-4-5"
 NEEDS_DEFINITION = "정의 필요"  # 시맨틱 레이어의 정의를 알아야 맞히는 질문 (B0에 불리)
 SYSTEMS = ("B0", "B1", "B2")
+DEFAULT_SYSTEMS = ("B1", "B2")  # B0는 직접 적을 때만 실행한다
 
 
 def build_system(name: str, model: str):
@@ -45,7 +51,7 @@ def build_system(name: str, model: str):
     if name == "B0":
         from eval_harness.b0 import b0_system
 
-        # 평가용 DB는 가상 사례 데이터다. b0_system이 연결된 DB의 내용을 직접 확인한다.
+        # 평가용 DB는 가상 사례 데이터다. b0_system이 연결된 DB와 계정을 직접 확인한다.
         return b0_system(name, model=model, mock_data_only=True)
     from eval_harness.systems import backend_system
 
@@ -177,7 +183,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "채점합니다.",
     )
     parser.add_argument("--questions", type=Path, default=DEFAULT_QUESTIONS, help="질문 파일")
-    parser.add_argument("--systems", nargs="+", choices=SYSTEMS, default=list(SYSTEMS))
+    parser.add_argument(
+        "--systems",
+        nargs="+",
+        choices=SYSTEMS,
+        default=list(DEFAULT_SYSTEMS),
+        help="실행할 시스템 (기본 B1 B2). B0는 직접 적을 때만 실행한다",
+    )
     parser.add_argument("--repeats", type=int, default=3, help="질문마다 실행할 횟수 (기본 3)")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="세 시스템이 쓰는 Claude 모델")
     parser.add_argument("--only", nargs="+", metavar="ID", help="이 id의 질문만 실행")

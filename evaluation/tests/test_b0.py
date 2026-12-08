@@ -16,6 +16,7 @@ from eval_harness.b0 import (
     clean_sql,
     sql_problem,
 )
+from eval_harness.prepare_db import NotScenarioData
 
 EVAL_V1 = Path(__file__).resolve().parents[1] / "questions" / "eval-v1.yaml"
 TARGET = "9000601"
@@ -253,52 +254,101 @@ def test_b0_can_only_be_built_for_mock_data() -> None:
         b0_system(model="test-model", client=FakeClient(), executor=FakeExecutor())
 
 
-class _CheckedConnection:
-    """b0_system이 DB 내용을 확인할 때 여는 연결을 대신한다."""
+class _FakeConnection:
+    """b0_system이 확인과 SQL 실행에 여는 연결을 대신한다."""
 
-    closed = False
+    def __init__(self, identity) -> None:
+        self.identity = identity
+        self.closed = False
+        self.rolled_back = False
 
-    def __enter__(self):
-        return self
+    def rollback(self) -> None:
+        self.rolled_back = True
 
-    def __exit__(self, *exc) -> None:
+    def close(self) -> None:
         self.closed = True
 
 
-def _fake_db_check(monkeypatch, *, same: bool) -> _CheckedConnection:
-    """DB 없이 b0_system의 확인 단계만 본다. 확인 결과(same)를 정해 준다."""
+def _fake_db_check(monkeypatch, *, problems, identities=()) -> list[_FakeConnection]:
+    """DB 없이 b0_system의 확인 단계만 본다. 확인 결과(problems)를 정해 주고, 연 연결을 모은다.
+
+    identities는 연결마다 '어디에 붙었는지'로 돌려줄 값이다. 모자라면 "평가용 DB"로 채운다.
+    """
     psycopg = pytest.importorskip("psycopg")
     pytest.importorskip("nl2sql_core")
     from eval_harness import gold, prepare_db
 
-    conn = _CheckedConnection()
-    checked: list[object] = []
+    opened: list[_FakeConnection] = []
+    places = iter(identities)
+
+    def connect(dsn):
+        opened.append(_FakeConnection(next(places, "평가용 DB")))
+        return opened[-1]
+
     monkeypatch.setattr(gold, "dsn_from_env", lambda: "dsn")
-    monkeypatch.setattr(psycopg, "connect", lambda dsn: conn)
-    monkeypatch.setattr(prepare_db, "matches_scenario_data", lambda c: checked.append(c) or same)
-    conn.checked = checked
-    return conn
+    monkeypatch.setattr(psycopg, "connect", connect)
+    monkeypatch.setattr(prepare_db, "boundary_problems", lambda conn: list(problems))
+    monkeypatch.setattr(prepare_db, "db_identity", lambda conn: conn.identity)
+    return opened
 
 
-def test_b0_is_not_built_when_the_db_is_not_the_scenario_data(monkeypatch) -> None:
-    # mock_data_only=True라고 불러도, 연결된 DB에 든 것이 사례 데이터가 아니면 만들지 않는다.
-    from eval_harness.prepare_db import NotScenarioData
+def test_b0_is_not_built_when_the_db_is_not_the_eval_db(monkeypatch) -> None:
+    # mock_data_only=True라고 불러도, 계정으로 닿을 수 있는 것이 사례 데이터뿐이 아니면 만들지
+    # 않는다. Claude를 부르기 전이다.
+    problem = "사례 테이블이 아닌 테이블·뷰가 DB에 있습니다: public.other"
+    opened = _fake_db_check(monkeypatch, problems=[problem])
+    client = FakeClient()
 
-    conn = _fake_db_check(monkeypatch, same=False)
+    with pytest.raises(NotScenarioData, match="public.other") as refused:
+        b0_system(model="test-model", mock_data_only=True, client=client)
 
-    with pytest.raises(NotScenarioData, match="prepare_db"):
-        b0_system(model="test-model", mock_data_only=True, client=FakeClient())
-
-    assert conn.checked == [conn] and conn.closed
+    assert "prepare_db" in str(refused.value)
+    assert len(opened) == 1 and opened[0].closed and client.calls == []
 
 
-def test_b0_is_built_when_the_db_is_the_scenario_data(monkeypatch) -> None:
-    conn = _fake_db_check(monkeypatch, same=True)
+def test_b0_runs_sql_only_on_connections_to_the_checked_db(monkeypatch) -> None:
+    executor_module = pytest.importorskip("nl2sql_core.engine.executor")
+
+    class RecordingExecutor:
+        def __init__(self, connect, **options) -> None:
+            self.connect, self.options = connect, options
+
+    monkeypatch.setattr(executor_module, "PostgresExecutor", RecordingExecutor)
+    # 확인, 첫 실행, 두 번째 실행 순서로 붙는다. 두 번째 실행은 다른 곳에 붙었다.
+    opened = _fake_db_check(
+        monkeypatch, problems=[], identities=["평가용 DB", "평가용 DB", "다른 DB"]
+    )
 
     system = b0_system(model="test-model", mock_data_only=True, client=FakeClient())
 
-    assert type(system.executor).__name__ == "PostgresExecutor"
-    assert conn.checked == [conn] and conn.closed
+    assert len(opened) == 1 and opened[0].closed  # 확인에 쓴 연결은 닫는다
+    assert system.executor.options == {"timeout_seconds": 30, "max_rows": 10000}
+    first = system.executor.connect()
+    assert first is opened[1] and first.rolled_back and not first.closed
+    with pytest.raises(NotScenarioData, match="확인한 DB"):
+        system.executor.connect()
+    assert opened[2].closed
+
+
+def test_b0_stops_calling_claude_once_the_db_is_not_the_checked_one() -> None:
+    # 실행 도중에 연결이 확인한 DB가 아니게 되면, 남은 질문은 Claude를 부르지 않고 오류로 끝낸다.
+    from eval_harness import Question, run
+
+    client = FakeClient(_reply("ANSWER", COUNT_SQL), _reply("ANSWER", COUNT_SQL))
+    system, executor = _system(client, FakeExecutor(error=NotScenarioData("확인한 DB가 아닙니다")))
+    questions = [
+        Question(
+            id=name, question="질문", target=TARGET, expected_status="ANSWER", expected_rows=[[3]]
+        )
+        for name in ("q1", "q2")
+    ]
+
+    results = run([system], questions, repeats=1, run_id="t")
+
+    assert [r.outcome.status for r in results] == ["ERROR", "ERROR"]
+    assert [r.outcome.detail["error"] for r in results] == ["NotScenarioData"] * 2
+    assert [r.outcome.rows for r in results] == [[], []]
+    assert len(client.calls) == 1 and len(executor.calls) == 1
 
 
 def test_prompt_has_the_table_definitions_but_not_the_semantic_catalog() -> None:
@@ -324,7 +374,6 @@ def test_b0_runs_sql_on_the_eval_db_read_only() -> None:
     pytest.importorskip("nl2sql_core")
     from eval_harness import load_questions
     from eval_harness.gold import dsn_from_env
-    from eval_harness.prepare_db import NotScenarioData
 
     try:
         psycopg.connect(dsn_from_env()).close()
@@ -344,7 +393,7 @@ def test_b0_runs_sql_on_the_eval_db_read_only() -> None:
     try:
         system = b0_system(model="test-model", mock_data_only=True, client=client)
     except NotScenarioData:
-        pytest.skip("평가용 DB에 사례 데이터가 들어 있지 않습니다 (prepare_db 먼저)")
+        pytest.skip("평가용 DB가 B0 실행 조건에 맞지 않습니다 (prepare_db로 확인)")
 
     answer = system.ask("s1", question.question, question.target)
     assert answer.status == "ANSWER" and answer.rows == question.expected_rows

@@ -171,3 +171,27 @@ def test_main_shows_why_b0_was_not_run_on_another_db(monkeypatch, capsys, tmp_pa
     assert cli.main(["--systems", "B0", "--out", str(tmp_path)]) == 2
     assert "error: 사례 데이터와 다릅니다. prepare_db를 먼저 실행하세요." in capsys.readouterr().err
     assert list(tmp_path.iterdir()) == []
+
+
+def test_b0_runs_only_when_it_is_named(monkeypatch, tmp_path) -> None:
+    # B0는 테이블 정의를 Claude로 보내고 평가용 DB 조건을 따로 확인한다. 직접 적을 때만 만든다.
+    # 그래서 B0의 확인이 B1, B2만 실행하는 사람을 막지 않는다.
+    from eval_harness import cli
+
+    built: list[str] = []
+
+    def stop_after_recording(name: str, model: str):
+        built.append(name)
+        if name == "B2":
+            raise RuntimeError("여기서 멈춘다 (시스템을 실제로 만들지 않는다)")
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(cli, "_dotenv", lambda path: {})
+    monkeypatch.setattr(cli, "build_system", stop_after_recording)
+
+    assert cli.main(["--out", str(tmp_path)]) == 2
+    assert built == ["B1", "B2"]
+
+    built.clear()
+    assert cli.main(["--systems", "B0", "B1", "B2", "--out", str(tmp_path)]) == 2
+    assert built == ["B0", "B1", "B2"]
