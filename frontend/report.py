@@ -116,9 +116,11 @@ def _evidence_md(ev: dict, request_id: str | None) -> str:
     if scope:
         lines.append("- 조회 범위: " + scope)
     if ev.get("row_count") is not None:
-        rc = f"- 집계 행 수: {_fmt(ev['row_count'])}"
+        rc = f"- 반환 행 수: {_fmt(ev['row_count'])}"
         if ev.get("empty_reason"):
             rc += f" ({_EMPTY_REASON.get(ev['empty_reason'], ev['empty_reason'])})"
+        if ev.get("truncated"):
+            rc += " (행 수 상한으로 결과 일부만 반환)"
         lines.append(rc)
     val = _validation_text(ev.get("validation"))
     if val:

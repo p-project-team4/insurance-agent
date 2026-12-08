@@ -153,7 +153,14 @@ def _stage_evidence(resp: dict, stage: int) -> str | None:
     checks = ev.get("validation") or []
     if not checks:
         return None
-    return PASSED if all(c.get("result") == "통과" for c in checks) else NEEDS_CHECK
+    results = {check.get("result") for check in checks}
+    if results - {"통과", "해당 없음", "꺼짐", "잘림: 앞부분만 표시"}:
+        return NEEDS_CHECK
+    if "꺼짐" in results:
+        return "검증 꺼짐"
+    if results == {"해당 없음"}:
+        return "해당 없음"
+    return PASSED
 
 
 def pipeline_stages(resp: dict) -> list[dict]:

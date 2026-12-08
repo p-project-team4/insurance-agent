@@ -253,13 +253,15 @@ def render_evidence(resp: dict):
         for k, v in ev["scope"].items():
             st.markdown(f"- {k}: {v}")
     if ev["row_count"] is not None:
-        st.metric("집계에 쓴 행 수", ev["row_count"])
-    if ev["row_count"] == 0 and ev["empty_reason"]:
+        st.metric("반환 행 수", ev["row_count"])
+    if ev.get("truncated"):
+        st.caption("행 수 상한에 도달해 결과의 앞부분만 표시했습니다.")
+    if ev["empty_reason"]:
         st.warning(EMPTY_REASON.get(ev["empty_reason"], ev["empty_reason"]))
     if ev["validation"]:
         st.markdown("**검증 결과**")
         for v in ev["validation"]:
-            icon = "✅" if v["result"] == "통과" else "⚠️"
+            icon = {"통과": "✅", "해당 없음": "➖", "꺼짐": "➖", "잘림: 앞부분만 표시": "ℹ️"}.get(v["result"], "⚠️")
             st.markdown(f"{icon} {v['check']} — {v['result']}")
     if resp.get("reason_code"):
         st.caption(f"사유: {reason_label(resp['reason_code'])}")
