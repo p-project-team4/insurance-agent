@@ -11,6 +11,7 @@ from html import escape
 import altair as alt
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 from client import API_URL, QUESTION_MAX_LEN, ask, new_session_id
 from mock_data import example_questions, is_valid_target
@@ -328,6 +329,27 @@ def render_evidence(resp: dict, qno: str, question: str):
 
 
 # ---------------- 본문 ----------------
+LEDGER_END = "ledger-end"  # 질의 카드 목록 끝 표시. 새 답변이 오면 여기까지 스크롤한다
+
+# 카드 목록은 높이가 정해진 상자 안에서 스크롤된다. 채팅 말풍선과 달리 카드는 Streamlit이 자동으로
+# 내려 주지 않아서, 새 답변이 생긴 실행에서만 상자를 맨 아래로 내린다 (근거 보기 등 다른 버튼에선 그대로).
+_SCROLL_TO_END = f"""<script>
+const end = window.parent.document.getElementById("{LEDGER_END}");
+let box = end && end.parentElement;
+while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) {{
+  box = box.parentElement;
+}}
+if (box) box.scrollTop = box.scrollHeight;
+</script>"""
+
+
+def scroll_ledger_if_new(count: int) -> None:
+    """응답 수가 지난 실행보다 늘었을 때만 카드 목록을 맨 아래로 내린다."""
+    if count > st.session_state.get("_ledger_seen", 0):
+        components.html(_SCROLL_TO_END, height=0)
+    st.session_state._ledger_seen = count
+
+
 def qa_pairs() -> list[tuple[int, str | None, dict]]:
     """[(응답 메시지 번호, 질문, 응답 메시지), ...] 질의 카드 하나가 한 쌍."""
     out, q = [], None
@@ -382,6 +404,8 @@ with chat_col:
                                       on_pick=pick_question, key=str(i), disabled=not target_ok)
             st.markdown(f'<div class="qfoot"><span>시각 {escape(m.get("at", ""))}</span>'
                         f'<span>요청 ID {escape(resp.get("request_id") or "-")}</span></div>', unsafe_allow_html=True)
+    box.markdown(f'<div id="{LEDGER_END}"></div>', unsafe_allow_html=True)
+    scroll_ledger_if_new(len(pairs))
 
 with ev_col:
     tab_ev, tab_report, tab_log = st.tabs(["근거 검증", f"회신 초안 ({n_report})", "조회 이력"])
