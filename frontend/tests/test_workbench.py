@@ -81,3 +81,15 @@ def test_history_rows_pairs_question_and_answer():
     rows = history_rows(msgs)
     assert [(r["idx"], r["question"], r["status"]) for r in rows] == [(1, "q1", "ANSWER"), (3, "q2", "BLOCK")]
     assert rows[0]["at"] == "14:00:00" and rows[1]["at"] == ""
+
+
+def test_validation_distinguishes_skipped_disabled_and_failed_checks():
+    for results, expected in [
+        (["통과", "해당 없음"], "통과"),
+        (["해당 없음"], "해당 없음"),
+        (["통과", "꺼짐"], "검증 꺼짐"),
+        (["통과", "해당 없음", "실패"], "확인 필요"),
+        (["통과", "잘림: 앞부분만 표시"], "통과"),
+    ]:
+        checks = [{"check": "합성 검증", "result": value} for value in results]
+        assert states({"status": "ANSWER", "evidence": {"validation": checks}})[2] == expected
