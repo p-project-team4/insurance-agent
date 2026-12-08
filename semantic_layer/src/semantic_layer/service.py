@@ -15,8 +15,15 @@ from .clarification import (
     explicit_period,
     short_reply,
 )
-from .intent import IntentConditions, IntentSlots, InterpretedIntent, MonthRange
+from .intent import (
+    IntentConditions,
+    IntentSlots,
+    InterpretedIntent,
+    MonthRange,
+    inherited_value,
+)
 from .models import SemanticRequest, SemanticResult
+from .output_errors import validation_feedback
 from .processing import normalize, validate_handlers
 from .prompt import build_prompt
 
@@ -98,10 +105,8 @@ def _conditions(
     fields = {name: getattr(intent, name) for name in IntentSlots.model_fields}
     if previous:
         for name in intent.inherit:
-            if name == "time_dimension":
-                fields[name] = previous.period.date_type if previous.period else None
-            else:
-                fields[name] = getattr(previous, name)
+            if not fields[name]:
+                fields[name] = inherited_value(previous, name)
     if intent.time_expression and intent.time_expression.kind == "inherit":
         period = previous.period if previous else None
         fields["time_expression"] = (
@@ -458,16 +463,16 @@ def resolve(
         return start_new_question()
     prompt = CatalogPrompt(build_prompt(catalog), catalog_dir)
     try:
-        intent = InterpretedIntent.model_validate(
+        intent = InterpretedIntent.validate_for_request(
             interpreter(prompt, request.model_dump_json()),
-            context=pending.conditions if pending else None,
+            reference=pending.conditions if pending else request.previous_ir,
         )
-    except ValidationError:
+    except ValidationError as error:
         if held_target_stop:
             return held_target_stop
         return SemanticResult(
             status="RETRY",
-            reason="해석 출력 형식이 잘못되었습니다. 조건과 중단 상태를 다시 확인하세요.",
+            reason=validation_feedback(error),
         )
     if intent.target_change or intent.status == "BLOCK":
         return SemanticResult(

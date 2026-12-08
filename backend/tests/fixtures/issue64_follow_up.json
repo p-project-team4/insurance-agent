@@ -1,0 +1,18 @@
+{
+  "status": "RESOLVED",
+  "metrics": ["accident_count"],
+  "dimensions": [],
+  "group_by": [],
+  "role": "",
+  "time_expression": {"kind": "year", "start": "", "end": "", "month": "", "year": 2019, "value": 0},
+  "time_dimension": "accident_month",
+  "requires_input": false,
+  "clarify_options": [],
+  "changed_conditions": ["metrics"],
+  "pending_action": "",
+  "inherit": ["role", "time_dimension", "group_by"],
+  "target_change": false,
+  "clarification": "",
+  "reason": "",
+  "applied_rules": ["distinguish_accident_claim"]
+}

@@ -3,11 +3,20 @@
 import re
 from typing import Literal, Self
 
-from pydantic import ValidationError, model_validator
+from insurance_common import QueryIR
+from pydantic import ValidationError
 
 from .clarification import ClarificationPrompt, PendingClarification, short_reply
-from .intent import InheritedField, IntentConditions, InterpretedIntent, Model
+from .intent import (
+    CalendarMonth,
+    InheritedField,
+    IntentConditions,
+    InterpretedIntent,
+    Model,
+    repeated_slot_updates,
+)
 from .models import SemanticRequest, SemanticResult
+from .output_errors import output_error
 from .prompt import build_prompt
 from .service import (
     BUNDLED_CATALOG,
@@ -52,21 +61,35 @@ class _ClaudePeriod(Model):
     year: int
     value: int
 
-    @model_validator(mode="after")
-    def check_unused_fields(self) -> Self:
-        used = _PERIOD_FIELDS.get(self.kind, ())
-        if any(
-            getattr(self, name)
-            for name in ("start", "end", "month", "year", "value")
-            if name not in used
+    def canonicalized(self) -> Self:
+        if (
+            self.kind != "month"
+            or self.year != 0
+            or self.value != 0
+            or not (self.start or self.end)
+            or not self.month
+            or self.start not in ("", self.month)
+            or self.end not in ("", self.month)
         ):
-            raise ValueError("기간 종류에 해당하지 않는 필드는 비워야 합니다.")
-        return self
+            return self
+        try:
+            CalendarMonth(kind="month", month=self.month)
+        except ValidationError:
+            raise output_error("invalid_month", ("time_expression", "month")) from None
+        return self.model_copy(update={"start": "", "end": ""})
 
     def to_domain(self) -> dict | None:
+        used = _PERIOD_FIELDS.get(self.kind, ())
+        unused = [
+            ("time_expression", name)
+            for name in ("start", "end", "month", "year", "value")
+            if name not in used and getattr(self, name)
+        ]
+        if unused:
+            raise output_error("unused_period_field", *unused)
         if not self.kind:
             return None
-        return self.model_dump(include={"kind", *_PERIOD_FIELDS.get(self.kind, ())})
+        return self.model_dump(include={"kind", *used})
 
 
 class _ClaudeIntent(Model):
@@ -89,8 +112,22 @@ class _ClaudeIntent(Model):
     reason: str
     applied_rules: list[str]
 
-    def to_domain(self, confirmed: IntentConditions | None = None) -> InterpretedIntent:
-        values = self.model_dump(exclude={"time_expression"})
+    def canonicalized(self, previous: QueryIR | None) -> Self:
+        updates: dict[str, object] = {
+            "time_expression": self.time_expression.canonicalized()
+        }
+        updates.update(repeated_slot_updates(self, previous, empty_scalar=""))
+        return self.model_copy(update=updates)
+
+    def to_domain(
+        self,
+        confirmed: IntentConditions | None = None,
+        *,
+        previous: QueryIR | None = None,
+    ) -> InterpretedIntent:
+        # Pending responses use confirmed slots and the service's user-evidence merge.
+        canonical = self.canonicalized(previous if confirmed is None else None)
+        values = canonical.model_dump(exclude={"time_expression"})
         for field in (
             "role",
             "time_dimension",
@@ -99,9 +136,9 @@ class _ClaudeIntent(Model):
             "reason",
         ):
             values[field] = values[field] or None
-        return InterpretedIntent.model_validate(
-            {**values, "time_expression": self.time_expression.to_domain()},
-            context=confirmed,
+        return InterpretedIntent.validate_for_request(
+            {**values, "time_expression": canonical.time_expression.to_domain()},
+            reference=confirmed if confirmed is not None else previous,
         )
 
 
@@ -109,6 +146,7 @@ _WIRE_INSTRUCTIONS = """
 Structured Output JSON
 위 예시에는 사용하지 않는 필드가 생략되어 있다. 실제 출력에는 스키마의 모든 필드를 포함한다.
 사용하지 않는 문자열은 "", 배열은 [], 불리언은 false를 쓴다.
+inherit에 넣은 metrics·dimensions·group_by는 [], role·time_dimension은 ""로 반환한다.
 time_expression은 항상 kind, start, end, month, year, value를 포함한다.
 기간이 없으면 kind는 ""이다. range는 start·end, month는 month(모두 YYYY-MM),
 year는 year, recent_months는 value만 채운다. 나머지 기간 종류는 kind만 채운다.
@@ -271,7 +309,10 @@ def claude_interpreter(
                     try:
                         intent = _ClaudeIntent.model_validate_json(
                             block.text, strict=True
-                        ).to_domain(pending.conditions if pending else None)
+                        ).to_domain(
+                            pending.conditions if pending else None,
+                            previous=request.previous_ir,
+                        )
                     except ValidationError:
                         if classify_only:
                             return blocked
