@@ -346,7 +346,7 @@ if (box) box.scrollTop = box.scrollHeight;
 def scroll_ledger_if_new(count: int) -> None:
     """응답 수가 지난 실행보다 늘었을 때만 카드 목록을 맨 아래로 내린다."""
     if count > st.session_state.get("_ledger_seen", 0):
-        components.html(_SCROLL_TO_END, height=0)
+        components.html(f"<!-- {count} -->{_SCROLL_TO_END}", height=0)
     st.session_state._ledger_seen = count
 
 
