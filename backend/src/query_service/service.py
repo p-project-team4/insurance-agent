@@ -12,6 +12,7 @@ import threading
 import time
 from typing import Any
 
+from query_service.answer_text import compose_answer
 from query_service.column_labels import to_korean_columns
 from query_service.contracts import (
     Evidence,
@@ -90,9 +91,19 @@ def to_response(state: dict[str, Any]) -> QueryResponse:
     if status is Status.ANSWER and state.get("columns"):
         # 컬럼 ID(claim_count 등)는 응답에서만 한국어 이름으로 바꾼다 (column_labels.py)
         table = Table(columns=to_korean_columns(state["columns"]), rows=state.get("rows", []))
+    answer = state.get("answer") or ""
+    if status is Status.ANSWER and not answer and state.get("columns"):
+        # 실제 엔진은 표만 주고 문장은 비워 둔다. 표에 있는 값만으로 짧은 문장을 만든다.
+        answer = compose_answer(
+            state["columns"],
+            state.get("rows") or [],
+            state.get("query_ir"),
+            empty_reason=state.get("empty_reason"),
+            truncated=truncated,
+        )
     return QueryResponse(
         status=status,
-        answer=state.get("answer") or "",
+        answer=answer,
         message=state.get("message") or (TRUNCATED_MESSAGE if truncated else None),
         clarify_options=state.get("clarify_options") or [],
         table=table,
