@@ -35,6 +35,8 @@ class DimensionDef:
     label: str
     family: Family  # 이 계열의 테이블에 직접 있는 컬럼인가
     column: str
+    table: str | None = None  # 설정되면 이 테이블 기준 지표에서만 쓸 수 있다
+    rules: tuple[str, ...] = ()  # 이 차원으로 묶을 때 적용되는 규칙 (근거 문구)
 
 
 METRICS: dict[str, MetricDef] = {
@@ -66,6 +68,32 @@ METRICS: dict[str, MetricDef] = {
             rules=("지급조사 청구 건수는 지급조사 여부가 1인 청구를 중복 없이 센다",),
         ),
         MetricDef(
+            "paid_count",
+            "지급 건수",
+            "payment",
+            PMNT,
+            "COUNT(DISTINCT (p.accd_sn, p.req_sn))",
+            extra_where="p.pmnt_jdgmnt_cd IN ('01', '02')",
+            rules=(
+                "지급 건수는 심사결과가 지급(01)·일부지급(02)인 기록이 하나라도 있는 청구를 "
+                "중복 없이 센다 (한 청구에 결과가 여러 개일 수 있어 지급+부지급 건수가 "
+                "청구 건수보다 클 수 있다)",
+            ),
+        ),
+        MetricDef(
+            "denied_count",
+            "부지급 건수",
+            "payment",
+            PMNT,
+            "COUNT(DISTINCT (p.accd_sn, p.req_sn))",
+            extra_where="p.pmnt_jdgmnt_cd = '03'",
+            rules=(
+                "부지급 건수는 심사결과가 부지급(03)인 기록이 하나라도 있는 청구를 "
+                "중복 없이 센다 (한 청구에 결과가 여러 개일 수 있어 지급+부지급 건수가 "
+                "청구 건수보다 클 수 있다)",
+            ),
+        ),
+        MetricDef(
             "paid_amount_sum",
             "지급액 합계(천원)",
             "payment",
@@ -85,6 +113,17 @@ DIMENSIONS: dict[str, DimensionDef] = {
     for d in (
         DimensionDef("accident_month", "사고발생월", "accident", "accd_dt"),
         DimensionDef("payment_month", "지급월", "payment", "pmnt_dt"),
+        DimensionDef(
+            "insurance_type",
+            "보험종류",
+            "payment",
+            "ins_gbn_cd",
+            table=PMNT,
+            rules=(
+                "한 청구가 보험종류 여러 개에 걸리면 각 보험종류에 한 번씩 세어져, "
+                "보험종류별 건수의 합이 전체 건수보다 클 수 있다",
+            ),
+        ),
     )
 }
 

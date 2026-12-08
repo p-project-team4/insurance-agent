@@ -139,6 +139,17 @@ def test_5a_aggregate_zero_rows_is_zero_with_no_match():
     assert "조건에 맞는 행이 없어 0으로 표시" in r.applied_rules
 
 
+@pytest.mark.parametrize("metric", ["paid_count", "denied_count"])
+def test_5a1_review_count_zero_rows_is_zero_with_no_match(metric):
+    # 지급·부지급 건수는 건수라 조건에 맞는 행이 없으면 0 (합계처럼 비우지 않는다)
+    ex = FakeExecutor(QueryOutput([metric], []))
+    r = run(ir(metrics=[metric]), SCOPE, executor=ex)
+    assert r.status == EngineStatus.EXECUTED and r.empty_reason == EmptyReason.NO_MATCH
+    assert r.rows == [[0]] and r.row_count == 1
+    assert "조건에 맞는 행이 없어 0으로 표시" in r.applied_rules
+    assert "조건에 맞는 행이 없어 합계를 비워 둠" not in r.applied_rules
+
+
 def test_5a2_paid_sum_zero_rows_is_none_with_no_match():
     ex = FakeExecutor(QueryOutput(["paid_amount_sum"], []))
     r = run(ir(metrics=["paid_amount_sum"]), SCOPE, executor=ex)
