@@ -40,7 +40,12 @@ from typing import Any
 from insurance_common import Period, QueryIR
 
 from query_service.judge.claude import Judge, claude_judge
-from query_service.judge.decision import decide
+from query_service.judge.decision import (
+    JudgeDecision,
+    TimeBasis,
+    apply_rules,
+    decide,
+)
 from query_service.judge.models import JudgeRequest, JudgeVerdict
 
 
@@ -188,7 +193,13 @@ _ACCIDENT_IN_HALF = "2018년 하반기에 발생한 사고로 지급된 보험�
 
 
 def _right(name: str, question: str, query_ir: QueryIR, *, in_eval: bool = False) -> Case:
-    return Case(name=name, question=question, query_ir=query_ir, expected="PASS", in_eval=in_eval)
+    return Case(
+        name=name,
+        question=question,
+        query_ir=query_ir,
+        expected="PASS",
+        in_eval=in_eval,
+    )
 
 
 def _wrong(
@@ -388,6 +399,22 @@ def run(
         return list(pool.map(lambda case: ask(judge, case, recorder), jobs))
 
 
+_TIME_BASIS: TimeBasis | None = None
+
+
+def final_decision(o: Outcome) -> JudgeDecision:
+    """그래프가 실제로 쓰는 결과. JudgeService처럼 코드 규칙을 적용한다 (#72, decision.py)."""
+    global _TIME_BASIS
+    if _TIME_BASIS is None:
+        from semantic_layer.service import INSURANCE_CATALOG, load_catalog
+
+        _TIME_BASIS = TimeBasis.from_catalog(load_catalog(INSURANCE_CATALOG))
+    request = JudgeRequest(
+        question=o.case.question, query_ir=o.case.query_ir, previous_ir=o.case.previous_ir
+    )
+    return apply_rules(decide(o.verdict), request, _TIME_BASIS)
+
+
 def _expected(case: Case) -> str:
     return f"{case.expected} ({case.expected_error})" if case.expected_error else case.expected
 
@@ -410,8 +437,8 @@ def report(outcomes: list[Outcome]) -> str:
             mark = "판정 일치, 오류 종류 다름"
         else:
             mark = "일치"
-        decision = decide(o.verdict)
-        code = decision.reason_code or decision.failure_code
+        decision = final_decision(o)
+        code = decision.reason_code or decision.failure_code or decision.override
         lines += [
             f"[{number}/{len(outcomes)}] {o.case.name}: {mark}",
             f"  질문: {o.case.question}",
@@ -446,12 +473,22 @@ def _counts(outcomes: list[Outcome], label: str) -> list[str]:
     false_alarms = sum(v not in ("PASS", None) for v in should_pass)
     misses = sum(v == "PASS" for v in should_stop)
     caught = len(should_stop) - misses - should_stop.count(None)
-    return [
+    lines = [
         f"{label}통과해야 하는 사례 {len(should_pass)}번: 통과 {should_pass.count('PASS')}, "
         f"잘못 막음(오탐) {false_alarms}, 판정 실패 {should_pass.count(None)}",
         f"{label}잡아야 하는 사례 {len(should_stop)}번: 잡음 {caught}, "
         f"놓침(미탐) {misses}, 판정 실패 {should_stop.count(None)}",
     ]
+    # 그래프 처리 후: 코드 규칙(decision.apply_rules)을 적용한 뒤 (#72). 판정 실패는 ABSTAIN이 된다.
+    final_pass = [final_decision(o).action for o in outcomes if o.case.expected == "PASS"]
+    final_stop = [final_decision(o).action for o in outcomes if o.case.expected != "PASS"]
+    lines += [
+        f"{label}  그래프 처리 후 통과해야 하는 사례: 통과 {final_pass.count('PASS')}"
+        f"/{len(final_pass)}",
+        f"{label}  그래프 처리 후 잡아야 하는 사례: 놓침(미탐) {final_stop.count('PASS')}"
+        f"/{len(final_stop)}",
+    ]
+    return lines
 
 
 def _mean(values: list[float | int | None]) -> float | None:
@@ -474,8 +511,10 @@ def tally(outcomes: list[Outcome]) -> str:
         mine = [o for o in outcomes if o.case is case]
         counts = Counter(_actual(o.verdict) for o in mine)
         seen = ", ".join(f"{name} {n}/{len(mine)}" for name, n in counts.most_common())
+        finals = Counter(final_decision(o).action for o in mine)
+        final = ", ".join(f"{name} {n}/{len(mine)}" for name, n in finals.most_common())
         lines += [f"[{number}/{len(cases)}] {case.name}", f"  질문: {case.question}"]
-        lines += [f"  기대: {_expected(case)}", f"  판정: {seen}", ""]
+        lines += [f"  기대: {_expected(case)}", f"  판정: {seen}", f"  그래프 처리: {final}", ""]
 
     held_out = [o for o in outcomes if not o.case.in_eval]
     in_eval = [o for o in outcomes if o.case.in_eval]
@@ -516,6 +555,8 @@ def records(outcomes: list[Outcome], model: str) -> dict:
                 "expected": _expected(o.case),
                 "verdict": o.verdict.verdict if o.verdict else None,
                 "error_types": list(o.verdict.error_types) if o.verdict else [],
+                "final_action": final_decision(o).action,
+                "override": final_decision(o).override,
                 "reason": o.verdict.reason if o.verdict else None,
                 "failure": o.failure,
                 "error": o.error,
