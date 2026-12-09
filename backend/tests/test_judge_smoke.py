@@ -10,7 +10,7 @@ from typing import get_args
 import pytest
 from semantic_layer.service import INSURANCE_CATALOG, load_catalog
 
-from query_service.judge import ErrorType, JudgeRequest, JudgeVerdict, smoke
+from query_service.judge import ErrorType, JudgeRequest, JudgeVerdict, claude_judge, smoke
 from query_service.judge.smoke import (
     CASE_SETS,
     CASES,
@@ -288,6 +288,33 @@ def test_calls_run_several_at_a_time_and_keep_their_own_responses() -> None:
     for o in outcomes:
         assert json.loads(o.raw)["verdict"] == o.verdict.verdict == o.case.expected
         assert o.first_field == "verdict" and o.stop_reason == "end_turn" and o.input_tokens == 7000
+
+
+def test_tokens_of_a_format_retry_are_added_up() -> None:
+    """형식이 어긋난 응답 뒤에 다시 부르면, 토큰은 두 호출의 합이고 원문은 마지막 응답이다."""
+    bad = json.dumps({"verdict": "RETRY", "error_types": [], "reason": "다릅니다."})
+    good = JudgeVerdict(verdict="PASS", reason="질문과 같습니다.").model_dump_json()
+    replies = iter([bad, good, good])
+
+    def create(**request):
+        text = next(replies)
+        return SimpleNamespace(
+            content=[SimpleNamespace(type="text", text=text)],
+            usage=SimpleNamespace(input_tokens=7000, output_tokens=len(text)),
+            stop_reason="end_turn",
+        )
+
+    recorder = RecordingClient(SimpleNamespace(messages=SimpleNamespace(create=create)))
+    judge = claude_judge("test-model", mock_data_only=True, client=recorder)
+
+    retried, once = run(judge, (CASES[0], CASES[0]), recorder=recorder)
+
+    assert retried.verdict.verdict == "PASS" and retried.calls == 2
+    assert retried.input_tokens == 14000
+    assert retried.output_tokens == len(bad) + len(good)
+    assert retried.raw == good and retried.stop_reason == "end_turn"
+    # 다음 사례에는 앞 사례의 응답이 섞이지 않는다
+    assert (once.calls, once.input_tokens, once.output_tokens) == (1, 7000, len(good))
 
 
 def test_a_failed_call_is_recorded_and_the_run_goes_on() -> None:

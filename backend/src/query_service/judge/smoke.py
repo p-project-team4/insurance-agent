@@ -68,10 +68,11 @@ class Outcome:
     verdict: JudgeVerdict | None  # None은 판정 실패
     seconds: float
     # 아래는 응답을 기록했을 때만 채워진다 (RecordingClient)
-    input_tokens: int | None = None
+    calls: int | None = None  # Claude를 부른 횟수. 형식이 어긋나 다시 불렀으면 2
+    input_tokens: int | None = None  # 다시 부른 것까지 합친 값
     output_tokens: int | None = None
-    stop_reason: str | None = None
-    raw: str | None = None  # Claude가 낸 응답 원문 (JSON 글)
+    stop_reason: str | None = None  # 마지막 응답의 것
+    raw: str | None = None  # Claude가 낸 마지막 응답 원문 (JSON 글)
     error: str | None = None  # 호출 자체가 실패했을 때의 오류 종류 (API 오류 등)
 
     @property
@@ -327,9 +328,11 @@ MAX_RETRIES = 8  # 여러 개를 한 번에 부르면 분당 한도에 걸릴 �
 
 
 class RecordingClient:
-    """Claude 클라이언트를 감싸서, 호출한 스레드마다 마지막 응답을 기억한다.
+    """Claude 클라이언트를 감싸서, 호출한 스레드마다 받은 응답을 차례로 모은다.
 
     Judge는 판정만 돌려주므로, 응답 원문과 토큰 수와 끝난 이유는 여기서 따로 받아 둔다.
+    Judge는 형식이 어긋난 응답을 받으면 한 번 더 부른다 (claude.FORMAT_RETRIES). 그래서 판정
+    하나에 응답이 둘일 수 있고, 마지막 응답만 남기면 앞 호출의 토큰이 빠진다.
     """
 
     def __init__(self, client: Any) -> None:
@@ -339,25 +342,39 @@ class RecordingClient:
 
     def _create(self, **request: Any) -> Any:
         message = self._client.messages.create(**request)
-        self._local.last = message
+        if not hasattr(self._local, "messages"):
+            self._local.messages = []
+        self._local.messages.append(message)
         return message
 
-    def take(self) -> Any:
-        """이 스레드에서 받은 마지막 응답을 꺼낸다. 없으면 None."""
-        message = getattr(self._local, "last", None)
-        self._local.last = None
-        return message
+    def take(self) -> list[Any]:
+        """이 스레드에서 지난번 take() 뒤에 받은 응답을 받은 순서대로 꺼낸다."""
+        messages = getattr(self._local, "messages", [])
+        self._local.messages = []
+        return messages
 
 
-def _response_fields(message: Any) -> dict[str, Any]:
-    if message is None:
+def _token_sum(messages: list[Any], name: str) -> int | None:
+    counts = [getattr(getattr(m, "usage", None), name, None) for m in messages]
+    counts = [c for c in counts if c is not None]
+    return sum(counts) if counts else None
+
+
+def _response_fields(messages: list[Any]) -> dict[str, Any]:
+    """판정 하나를 얻느라 받은 응답들을 Outcome에 넣을 값으로 바꾼다.
+
+    토큰 수는 모든 응답의 합이다 (걸린 시간도 모든 호출을 합친 값이다). 원문과 끝난 이유는
+    판정을 정한 마지막 응답의 것이다.
+    """
+    if not messages:
         return {}
-    usage = getattr(message, "usage", None)
-    texts = [b.text for b in getattr(message, "content", []) if getattr(b, "type", "") == "text"]
+    last = messages[-1]
+    texts = [b.text for b in getattr(last, "content", []) if getattr(b, "type", "") == "text"]
     return {
-        "input_tokens": getattr(usage, "input_tokens", None),
-        "output_tokens": getattr(usage, "output_tokens", None),
-        "stop_reason": getattr(message, "stop_reason", None),
+        "calls": len(messages),
+        "input_tokens": _token_sum(messages, "input_tokens"),
+        "output_tokens": _token_sum(messages, "output_tokens"),
+        "stop_reason": getattr(last, "stop_reason", None),
         "raw": texts[0] if texts else None,
     }
 
@@ -561,6 +578,7 @@ def records(outcomes: list[Outcome], model: str) -> dict:
                 "failure": o.failure,
                 "error": o.error,
                 "seconds": round(o.seconds, 2),
+                "calls": o.calls,
                 "input_tokens": o.input_tokens,
                 "output_tokens": o.output_tokens,
                 "stop_reason": o.stop_reason,
