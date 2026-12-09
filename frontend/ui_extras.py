@@ -8,6 +8,7 @@ import streamlit as st
 
 from next_questions import anchor_scenario, suggest_next
 from report import build_report, can_add, make_item, same_item
+from semantic import escape_markdown_tilde
 
 REPORT_KEY = "report_items"
 
@@ -73,7 +74,7 @@ def render_report_panel(target: str, session_id: str | None) -> None:
     with tab_items:
         for i, it in enumerate(items):
             c1, c2 = st.columns([5, 1], vertical_alignment="center")
-            c1.markdown(f"`{it['status']}` {it['question']}")
+            c1.markdown(f"`{it['status']}` {escape_markdown_tilde(it['question'])}")
             c2.button("✕", key=f"rm_report_{i}", on_click=_remove, args=(i,), help="보고서에서 빼기",
                       width="stretch")
         st.caption("요청 번호는 위쪽 요청 건 바에서 입력합니다. 차단된 요청은 질문 원문 없이 사유만 들어가고, SQL은 넣지 않습니다.")
@@ -81,7 +82,7 @@ def render_report_panel(target: str, session_id: str | None) -> None:
     md = build_report(items, target, session_id, st.session_state.get("request_no") or None)
     with tab_preview:
         with st.container(height=420):
-            st.markdown(md)
+            st.markdown(escape_markdown_tilde(md))
 
     c1, c2 = st.columns(2)
     c1.download_button("마크다운 다운로드", md, file_name=f"회신초안_{target}.md",

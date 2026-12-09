@@ -10,6 +10,7 @@ DB 접속 실패·시간 초과 같은 환경 오류만 EngineError 로 던진�
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 
 from nl2sql_core.contracts import EmptyReason, EngineResult, EngineStatus, QueryIR, Scope
 from nl2sql_core.engine.catalog import ACCD, METRICS, PMNT, PMNTDTL
@@ -22,7 +23,7 @@ from nl2sql_core.engine.errors import (
     EngineError,
     ExecutionTimeout,
 )
-from nl2sql_core.engine.executor import Executor, PostgresExecutor
+from nl2sql_core.engine.executor import RANGE_COLUMNS, Executor, PostgresExecutor
 from nl2sql_core.engine.precheck import precheck
 
 PARTIAL_RANGE_RULE = "요청 기간 중 데이터가 있는 구간만 집계"
@@ -37,6 +38,40 @@ def _default_executor() -> Executor:
     if _default is None:
         _default = PostgresExecutor()
     return _default
+
+
+def _fmt_ym(ym6: str) -> str:
+    return f"{ym6[:4]}-{ym6[4:]}"
+
+
+def range_source_for_query(
+    metrics: Sequence[str] | None, date_type: str | None
+) -> tuple[str, str] | None:
+    """지표·기간 기준에 해당하는 권위 있는 (테이블, 컬럼). 모르면 None."""
+    if date_type == "accident_month":
+        return ACCD, "accd_dt"
+    if date_type == "payment_month":
+        tables = {METRICS[m].table for m in (metrics or ()) if m in METRICS}
+        for t in (PMNTDTL, PMNT):
+            if t in tables:
+                return t, "pmnt_dt"
+    return None
+
+
+def data_ranges(
+    executor: Executor | None = None,
+) -> dict[tuple[str, str], tuple[str, str] | None]:
+    """실제 DB의 허용 기간 컬럼별 (시작월, 종료월)을 한 스냅샷에서 조회한다 (캐시 안 함)."""
+    ex = executor or _default_executor()
+    out: dict[tuple[str, str], tuple[str, str] | None] = {}
+    try:
+        with ex.session() as sess:
+            for src in sorted(RANGE_COLUMNS):
+                span = sess.data_range(*src)
+                out[src] = (_fmt_ym(span[0]), _fmt_ym(span[1])) if span is not None else None
+    except ExecutionTimeout:
+        raise EngineError(ENGINE_TIMEOUT, "조회 시간이 제한을 넘었습니다.") from None
+    return out
 
 
 def _range_source(ir: QueryIR, q: CompiledQuery) -> tuple[str, str] | None:
@@ -91,10 +126,24 @@ def run(ir: QueryIR, scope: Scope, *, executor: Executor | None = None) -> Engin
                 span = sess.data_range(*src)
                 req = (ir.period.start.replace("-", ""), ir.period.end.replace("-", ""))
                 if span is None or req[1] < span[0] or req[0] > span[1]:
+                    if span is not None:
+                        span_s, span_e = _fmt_ym(span[0]), _fmt_ym(span[1])
+                        base["scope"]["데이터 제공 범위"] = f"{span_s}~{span_e}"
+                        req_label = (
+                            f"{ir.period.start.replace('-', '.')}~{ir.period.end.replace('-', '.')}"
+                        )
+                        avail_label = f"{span_s.replace('-', '.')}~{span_e.replace('-', '.')}"
+                        out_msg = (
+                            f"요청한 기간({req_label})은 조회 가능한 데이터 기간"
+                            f"({avail_label}) 밖입니다. "
+                            "'사고 없음'이 아니라 '해당 기간 데이터 없음'입니다."
+                        )
+                    else:
+                        out_msg = "요청한 기간에 해당하는 데이터가 없어 답을 확정할 수 없습니다."
                     return _result(
                         EngineStatus.ABSTAIN,
                         ABSTAIN_OUT_OF_RANGE,
-                        "요청한 기간에 해당하는 데이터가 없어 답을 확정할 수 없습니다.",
+                        out_msg,
                         empty_reason=EmptyReason.NO_DATA_IN_RANGE,
                         validation=validation,
                         applied_rules=rules,
@@ -102,6 +151,11 @@ def run(ir: QueryIR, scope: Scope, *, executor: Executor | None = None) -> Engin
                     )
                 if req[0] < span[0] or req[1] > span[1]:
                     rules.append(PARTIAL_RANGE_RULE)
+                    span_s, span_e = _fmt_ym(span[0]), _fmt_ym(span[1])
+                    eff_raw = (max(req[0], span[0]), min(req[1], span[1]))
+                    eff_s, eff_e = _fmt_ym(eff_raw[0]), _fmt_ym(eff_raw[1])
+                    base["scope"]["데이터 제공 범위"] = f"{span_s}~{span_e}"
+                    base["scope"]["실제 반영 기간"] = f"{eff_s}~{eff_e}"
 
             t0 = time.perf_counter()
             out = sess.execute(q.sql, q.params)

@@ -29,7 +29,11 @@ from query_service.judge.prompt import build_judge_prompt
 # JudgeRequest → 판정. None은 판정 실패.
 Judge = Callable[[JudgeRequest], JudgeVerdict | None]
 
-MAX_TOKENS = 1024
+# JudgeVerdict JSON은 verdict·error_types·1~2문장 reason·선택지로 구성되어
+# thinking 비활성 시 통상 80~250토큰(최대 ~450토큰)이다. 2048은 4배 이상 여유를 두면서도
+# 과도한 출력 예산을 막고, thinking={"type": "disabled"}로 적응형 사고 잘림(#78)을 방지한다.
+MAX_TOKENS = 2048
+THINKING: dict[str, str] = {"type": "disabled"}
 ALLOWED_CATALOGS = (BUNDLED_CATALOG, INSURANCE_CATALOG)
 # Claude로 보내는 IR 필드. subject(조사 대상 ID)는 뺀다.
 IR_FIELDS = {"role", "metrics", "dimensions", "group_by", "period"}
@@ -53,6 +57,8 @@ def claude_judge(
     mock_data_only: bool = False,
     catalog_dir: Path = INSURANCE_CATALOG,
     client=None,
+    max_tokens: int = MAX_TOKENS,
+    thinking: dict[str, object] | None = None,
 ) -> Judge:
     """Claude Judge를 만든다. client가 없으면 anthropic.Anthropic()을 쓴다 (ANTHROPIC_API_KEY)."""
     if mock_data_only is not True:
@@ -61,34 +67,46 @@ def claude_judge(
         raise ValueError("Judge 프롬프트에는 번들 카탈로그만 넣을 수 있습니다.")
     if catalog_dir.resolve() != catalog_dir:
         raise ValueError("번들 카탈로그 디렉터리에 심볼릭 링크를 사용할 수 없습니다.")
+    if max_tokens <= 0:
+        raise ValueError("max_tokens는 양의 정수여야 합니다.")
     system = build_judge_prompt(load_catalog(catalog_dir))
     if client is None:
         from anthropic import Anthropic
 
         client = Anthropic()
     output_config = _output_config()
+    thinking_config = THINKING if thinking is None else thinking
 
     def judge(request: JudgeRequest) -> JudgeVerdict | None:
-        fields = {"question": True, "query_ir": IR_FIELDS, "previous_ir": IR_FIELDS}
+        if (
+            request.previous_ir is not None
+            and request.previous_ir.subject != request.query_ir.subject
+        ):
+            return None
+        target_id = request.query_ir.subject
+        fields: dict[str, object] = {
+            "question": True,
+            "query_ir": IR_FIELDS,
+            "previous_ir": IR_FIELDS,
+        }
+        updates: dict[str, object] = {
+            "question": redact_target_mentions(request.question, target_id),
+        }
         if request.confirmed_context:
             fields["confirmed_context"] = True
-            request = request.model_copy(
-                update={
-                    "confirmed_context": [
-                        redact_target_mentions(t, request.query_ir.subject)
-                        for t in request.confirmed_context
-                    ],
-                    "question": redact_target_mentions(request.question, request.query_ir.subject),
-                }
-            )
-        payload = request.model_dump_json(include=fields)
+            updates["confirmed_context"] = [
+                redact_target_mentions(t, target_id) for t in request.confirmed_context
+            ]
+        sanitized = request.model_copy(update=updates)
+        payload = sanitized.model_dump_json(include=fields)
         if contains_private_value(payload):
             return None
         message = client.messages.create(
             model=model,
-            max_tokens=MAX_TOKENS,
+            max_tokens=max_tokens,
             system=system,
             messages=[{"role": "user", "content": payload}],
+            thinking=thinking_config,
             output_config=output_config,
         )
         # 잘림·거절 여부를 형식 검증보다 먼저 확인한다.
@@ -97,7 +115,7 @@ def claude_judge(
         for block in message.content:
             if block.type == "text":
                 try:
-                    return JudgeVerdict.model_validate_json(block.text)
+                    return JudgeVerdict.model_validate_json(block.text, strict=True)
                 except ValidationError:
                     return None
         return None

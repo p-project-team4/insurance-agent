@@ -215,7 +215,10 @@ def test_only_labeled_target_ids_are_normalized(question, expected):
     )
     interpreter = Mock(return_value=intent)
     result = resolve(REQUEST.model_copy(update={"question": question}), interpreter)
-    assert result.query_ir.subject == REQUEST.target_id
+    if "2019년" in question:
+        assert result.query_ir.subject == REQUEST.target_id
+    else:
+        assert result.status == "CLARIFY" and result.query_ir is None
     assert json.loads(interpreter.call_args.args[1])["question"] == expected
 
 

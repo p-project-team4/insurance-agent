@@ -6,7 +6,7 @@ from datetime import date
 from insurance_common import Period, QueryIR
 
 from .catalog_models import ConstraintRule, DefaultRule, LogicalCatalog, RuleBase
-from .intent import InterpretedIntent, TimeExpression
+from .intent import InterpretedIntent, TimeExpression, resolve_period_bounds
 from .models import SemanticRequest, SemanticResult
 
 
@@ -21,6 +21,7 @@ class Normalization:
     bounds: tuple[str, str] | None = None
     basis: str | None = None
     defaults: list[str] = field(default_factory=list)
+    empty_data_range: bool = False
 
 
 def applies(rule: RuleBase, state: Normalization) -> bool:
@@ -56,27 +57,69 @@ def default_time_dimension(state: Normalization, rule: DefaultRule) -> None:
         state.defaults.append(rule.id)
 
 
+def _source_data_bounds(
+    state: Normalization,
+) -> tuple[str | None, str | None, bool]:
+    """Return authoritative (start_month, reference_month, source_empty) for this query."""
+    ranges = state.request.data_ranges
+    if ranges is None:
+        return (state.request.data_start_month, state.request.data_reference_month, False)
+    if not ranges:
+        return (None, None, True)
+    matched: list[tuple[str, str] | None] = []
+    if state.dimension:
+        for metric in state.ir.metrics:
+            key = f"{metric}:{state.dimension}"
+            if key in ranges:
+                matched.append(ranges[key])
+        if not matched and state.dimension in ranges:
+            matched.append(ranges[state.dimension])
+    if matched:
+        if any(span is None for span in matched):
+            return (None, None, True)
+        starts = [span[0] for span in matched if span is not None]
+        ends = [span[1] for span in matched if span is not None]
+        return (min(starts), max(ends), False)
+    return (state.request.data_start_month, state.request.data_reference_month, False)
+
+
 def relative_time_reference(state: Normalization, rule: DefaultRule) -> None:
     expr = state.expression
     if expr is None or state.bounds is not None:
         return
+    start_m, ref_m, source_empty = _source_data_bounds(state)
     if expr.kind == "recent_months":
-        end = state.request.data_reference_month
-        year, month = map(int, end.split("-"))
-        start_year, start_month = divmod(year * 12 + month - expr.value, 12)
-        if start_year < 1:
-            raise ValueError("표현 가능한 기간을 초과했습니다.")
-        state.bounds = (f"{start_year:04}-{start_month + 1:02}", end)
-        state.basis = f"data_reference_month={end}"
+        if source_empty or not ref_m:
+            state.empty_data_range = True
+            return
+        state.bounds = resolve_period_bounds(
+            expr,
+            data_reference_month=ref_m,
+            today=state.today,
+            data_start_month=start_m,
+        )
+        state.basis = f"data_reference_month={ref_m}"
     elif expr.kind in ("this_month", "this_year", "last_year"):
-        year = state.today.year - (expr.kind == "last_year")
-        month = state.today.isoformat()[:7]
-        state.bounds = (
-            (month, month)
-            if expr.kind == "this_month"
-            else (f"{year:04}-01", f"{year:04}-12")
+        state.bounds = resolve_period_bounds(
+            expr,
+            data_reference_month=ref_m or state.request.data_reference_month,
+            today=state.today,
+            data_start_month=start_m,
         )
         state.basis = f"current_date={state.today.isoformat()}"
+    elif expr.kind == "all_available":
+        if source_empty:
+            state.empty_data_range = True
+            return
+        if not start_m or not ref_m:
+            return
+        state.bounds = resolve_period_bounds(
+            expr,
+            data_reference_month=ref_m,
+            today=state.today,
+            data_start_month=start_m,
+        )
+        state.basis = f"available_range={start_m}..{ref_m}"
     else:
         return
     state.defaults.append(rule.id)
@@ -188,41 +231,31 @@ def normalize(
     today: date,
     *,
     legacy_demo_period: bool = False,
+    inherited_period: bool = False,
 ) -> SemanticResult:
-    previous = request.previous_ir
     expr = intent.time_expression
-    inherited_period = expr is not None and expr.kind == "inherit"
-    if (intent.inherit and previous is None) or (
-        (inherited_period or "time_dimension" in intent.inherit)
-        and not (previous and previous.period)
-    ):
-        return SemanticResult(
-            status="CLARIFY",
-            clarification="이어받을 조건이 없습니다. 조회 조건을 지정해 주세요.",
-        )
     fields = {
-        key: getattr(previous if key in intent.inherit else intent, key)
+        key: getattr(intent, key)
         for key in ("metrics", "role", "dimensions", "group_by")
     }
     ir = QueryIR(subject=request.target_id, **fields)
-    dimension = (
-        previous.period.date_type
-        if "time_dimension" in intent.inherit
-        else intent.time_dimension
-    )
+    dimension = intent.time_dimension
     state = Normalization(request, catalog, ir, expr, dimension, today)
-    if inherited_period:
-        state.bounds = (previous.period.start, previous.period.end)
-        state.basis = "previous_ir"
-    elif expr is not None:
-        if expr.kind == "range":
-            state.bounds = (expr.start, expr.end)
-        elif expr.kind == "year":
-            state.bounds = (f"{expr.year:04}-01", f"{expr.year:04}-12")
-        elif expr.kind == "month":
-            state.bounds = (expr.month, expr.month)
+    if expr is not None and expr.kind in ("range", "year", "month"):
+        try:
+            state.bounds = resolve_period_bounds(
+                expr,
+                data_reference_month=request.data_reference_month,
+                today=today,
+                data_start_month=request.data_start_month,
+            )
+        except ValueError:
+            return SemanticResult(
+                status="RETRY",
+                reason="기간의 시작월·종료월 또는 상대 기간 길이를 다시 해석해 주세요.",
+            )
         if state.bounds:
-            state.basis = "explicit"
+            state.basis = "previous_ir" if inherited_period else "explicit"
 
     defaults = [r for r in catalog.rules.values() if isinstance(r, DefaultRule)]
     try:
@@ -243,6 +276,12 @@ def normalize(
         return SemanticResult(
             status="RETRY",
             reason="기간의 시작월·종료월 또는 상대 기간 길이를 다시 해석해 주세요.",
+        )
+
+    if state.empty_data_range:
+        return SemanticResult(
+            status="ABSTAIN",
+            reason="요청한 기간에 해당하는 데이터가 없어 답을 확정할 수 없습니다.",
         )
 
     checked = []
@@ -279,6 +318,10 @@ def normalize(
                 return failure
             checked.extend(ids)
     if expr and ir.period is None:
+        if expr.kind == "all_available" and not request.data_start_month:
+            return SemanticResult(
+                status="CLARIFY", clarification="어느 기간을 조회할까요?"
+            )
         return SemanticResult(
             status="CLARIFY", clarification="기간을 적용할 시간 기준을 지정해 주세요."
         )

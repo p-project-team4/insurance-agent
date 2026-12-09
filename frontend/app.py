@@ -13,7 +13,7 @@ import streamlit as st
 from client import API_URL, QUESTION_MAX_LEN, ask, new_session_id
 from mock_data import example_questions, is_valid_target
 from reason_codes import reason_label
-from semantic import engine_rules
+from semantic import engine_rules, escape_markdown_tilde
 from views import link_rows, result_views, timeline_events, timeline_legend
 from workbench import render_history, render_pipeline, render_query_basis, render_request_bar
 from ui_extras import (clear_report, init_report_state, render_add_to_report,
@@ -210,26 +210,32 @@ def render_assistant(idx: int, resp: dict, is_last: bool):
 
     reason = reason_label(resp.get("reason_code"))
     if status == "BLOCK":
-        st.error(resp["message"] or "허용되지 않는 요청입니다.")
+        st.error(escape_markdown_tilde(resp["message"] or "허용되지 않는 요청입니다."))
         if reason:
             st.caption(f"사유: {reason}")
         return  # 차단이면 결과를 절대 보여주지 않는다
     if status == "ERROR":
-        st.error(resp["message"])
+        st.error(escape_markdown_tilde(resp["message"]))
         return
     if resp["message"]:
-        (st.warning if status == "CLARIFY" else st.info)(resp["message"])
+        (st.warning if status == "CLARIFY" else st.info)(escape_markdown_tilde(resp["message"]))
     if reason:
         st.caption(f"사유: {reason}")
     if resp["answer"]:
-        st.write(resp["answer"])
+        st.write(escape_markdown_tilde(resp["answer"]))
     render_results(resp)
 
     if status == "CLARIFY" and is_last:
-        cols = st.columns(len(resp["clarify_options"]) or 1)
-        for j, (col, opt) in enumerate(zip(cols, resp["clarify_options"])):
-            if col.button(opt, key=f"opt_{idx}_{j}"):
-                st.session_state.pending = opt
+        options = resp["clarify_options"]
+        if len(options) <= 2 and all(len(opt) <= 18 for opt in options):
+            cols = st.columns(len(options) or 1)
+            for j, (col, opt) in enumerate(zip(cols, options)):
+                if col.button(opt, key=f"opt_{idx}_{j}", width="stretch"):
+                    st.session_state.pending = opt
+        else:
+            for j, opt in enumerate(options):
+                if st.button(opt, key=f"opt_{idx}_{j}", width="stretch"):
+                    st.session_state.pending = opt
 
     if resp["evidence"]["applied_rules"] and st.session_state.selected != idx:
         if st.button("근거 보기", key=f"ev_{idx}"):
@@ -247,11 +253,11 @@ def render_evidence(resp: dict):
     if rules:
         st.markdown("**적용한 기준**")
         for rule in rules:
-            st.markdown(f"- {rule}")
+            st.markdown(f"- {escape_markdown_tilde(rule)}")
     if ev["scope"]:
         st.markdown("**조회 범위**")
         for k, v in ev["scope"].items():
-            st.markdown(f"- {k}: {v}")
+            st.markdown(f"- {k}: {escape_markdown_tilde(str(v))}")
     if ev["row_count"] is not None:
         st.metric("반환 행 수", ev["row_count"])
     if ev.get("truncated"):
@@ -300,7 +306,7 @@ with chat_col:
     for i, m in enumerate(msgs):
         with box.chat_message(m["role"]):
             if m["role"] == "user":
-                st.write(m["text"])
+                st.write(escape_markdown_tilde(m["text"]))
             else:
                 is_last = i == len(msgs) - 1
                 render_assistant(i, m["resp"], is_last=is_last)
@@ -314,11 +320,12 @@ with ev_col:
     n_report = len(st.session_state.get("report_items", []))
     tab_ev, tab_report, tab_log = st.tabs(["근거", f"회신 보고서 ({n_report})", "조회 이력"])
     with tab_ev:
-        sel = st.session_state.selected
-        if sel is None:
-            st.caption("답변을 받으면 여기에 처리 과정, 해석 결과, 적용 기준, 조회 범위, 검증 결과가 표시됩니다.")
-        else:
-            render_evidence(st.session_state.messages[sel]["resp"])
+        with st.container(height=620):
+            sel = st.session_state.selected
+            if sel is None:
+                st.caption("답변을 받으면 여기에 처리 과정, 해석 결과, 적용 기준, 조회 범위, 검증 결과가 표시됩니다.")
+            else:
+                render_evidence(st.session_state.messages[sel]["resp"])
     with tab_report:
         render_report_panel(st.session_state.target, st.session_state.session_id)
     with tab_log:

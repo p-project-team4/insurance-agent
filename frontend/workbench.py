@@ -10,7 +10,15 @@ from typing import Callable
 import streamlit as st
 
 from reason_codes import reason_label
-from semantic import PASSED, REFERENCED, REFERENCED_NOTE, applied_rules, query_conditions, semantic_evidence
+from semantic import (
+    PASSED,
+    REFERENCED,
+    REFERENCED_NOTE,
+    applied_rules,
+    escape_markdown_tilde,
+    query_conditions,
+    semantic_evidence,
+)
 from views import STAGES, history_rows, pipeline_stages
 
 STATUS_KO = {"ANSWER": "답변", "CLARIFY": "재질문", "BLOCK": "차단", "ABSTAIN": "보류", "ERROR": "오류"}
@@ -90,7 +98,12 @@ def render_query_basis(resp: dict) -> None:
         return
     if conditions:
         st.markdown("**해석된 조회 조건**")
-        st.markdown("\n".join(f"| {k} | {v} |" for k, v in [("항목", "내용"), ("---", "---")] + conditions))
+        st.markdown(
+            "\n".join(
+                f"| {k} | {escape_markdown_tilde(v)} |"
+                for k, v in [("항목", "내용"), ("---", "---")] + conditions
+            )
+        )
     if rules:
         st.markdown("**해석 규칙**")
         for group, lines in rules.items():
@@ -119,9 +132,9 @@ def render_history(messages: list[dict], on_select: Callable[[int], None]) -> No
     st.caption("최근 질문부터 보입니다. '근거'를 누른 뒤 근거 탭에서 확인하세요.")
     for r in reversed(rows):
         with st.container(border=True):
-            c1, c2 = st.columns([5, 1], vertical_alignment="center")
+            c1, c2 = st.columns([4, 1.3], vertical_alignment="center")
             with c1:
-                st.markdown(f"{status_chip(r['status'])} {r['question'] or ''}")
+                st.markdown(f"{status_chip(r['status'])} {escape_markdown_tilde(r['question'] or '')}")
                 meta = [x for x in (r["at"], reason_label(r["reason_code"]),
                                     f"요청 ID {r['request_id']}" if r["request_id"] else None) if x]
                 if meta:

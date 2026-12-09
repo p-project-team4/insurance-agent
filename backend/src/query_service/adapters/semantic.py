@@ -21,6 +21,11 @@ STOP_REASON = {
 }
 
 
+def default_start_month() -> str:
+    """가용 데이터 시작 월(config.DATA_START). '전체 기간' 해석 계약용 메타데이터다."""
+    return f"{config.DATA_START:%Y-%m}"
+
+
 def default_reference_month() -> str:
     """상대 기간('최근 3개월' 등)을 풀 기준 월. 데이터 마지막 월(config.DATA_END)을 쓴다."""
     return f"{config.DATA_END:%Y-%m}"
@@ -57,6 +62,9 @@ def to_interpretation(result: SemanticResult) -> Interpretation:
     )
 
 
+_UNSET = object()
+
+
 class SemanticLayerInterpreter:
     """QueryInterpreter 구현. semantic_layer.resolve를 부르고 결과를 Interpretation으로 바꾼다."""
 
@@ -65,10 +73,14 @@ class SemanticLayerInterpreter:
         interpreter: Interpreter,
         *,
         data_reference_month: str | None = None,
+        data_start_month: str | None | object = _UNSET,
         catalog_dir: Path = INSURANCE_CATALOG,
     ) -> None:
         self.interpreter = interpreter
         self.data_reference_month = data_reference_month or default_reference_month()
+        self.data_start_month: str | None = (
+            default_start_month() if data_start_month is _UNSET else data_start_month
+        )
         self.catalog_dir = catalog_dir
 
     def interpret(
@@ -80,6 +92,11 @@ class SemanticLayerInterpreter:
         feedback: list[str],
         attempted_ir: QueryIR | None = None,
         pending_clarification: PendingClarification | None = None,
+        previous_origins: dict[str, str] | None = None,
+        *,
+        data_reference_month: str | None | object = _UNSET,
+        data_start_month: str | None | object = _UNSET,
+        data_ranges: dict[str, tuple[str, str] | None] | None | object = _UNSET,
     ) -> Interpretation:
         if not target:
             return Interpretation(
@@ -87,16 +104,31 @@ class SemanticLayerInterpreter:
                 reason_code=ReasonCode.CLARIFY_NO_TARGET.value,
                 message="조사 대상(가명 ID)을 먼저 지정해 주세요.",
             )
+        ref_month = (
+            self.data_reference_month
+            if data_reference_month is _UNSET or data_reference_month is None
+            else data_reference_month
+        )
+        start_month = (
+            self.data_start_month if data_start_month is _UNSET else data_start_month
+        )
+        ranges = None if data_ranges is _UNSET else data_ranges
         request = SemanticRequest(
             question=question,
             target_id=target,
-            data_reference_month=self.data_reference_month,
+            data_reference_month=ref_month,
+            data_start_month=start_month,
+            data_ranges=ranges,
             previous_ir=previous_ir,
             pending_clarification=pending_clarification,
             attempted_ir=attempted_ir,
             feedback=feedback,
         )
         result = resolve(
-            request, self.interpreter, catalog_dir=self.catalog_dir, defer_new_question=True
+            request,
+            self.interpreter,
+            catalog_dir=self.catalog_dir,
+            defer_new_question=True,
+            previous_origins=previous_origins,
         )
         return replace(to_interpretation(result), starts_new_question=result.starts_new_question)

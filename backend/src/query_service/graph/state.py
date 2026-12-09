@@ -61,9 +61,10 @@ class GraphState(TypedDict, total=False):
     # ---- 대화 단위
     session_id: str
     history: Annotated[list[Turn], operator.add]  # 노드가 [turn]을 돌려주면 뒤에 붙는다
-    # 마지막으로 답한(ANSWER) 턴의 Query IR. 다음 턴 interpret에 previous_ir로 넘긴다.
+    # 마지막으로 답한(ANSWER) 턴의 Query IR과 슬롯 출처(SlotOrigin). 다음 턴 interpret에 넘긴다.
     # new_turn_state()가 건드리지 않으므로 체크포인터에 세션별로 남는다.
     previous_ir: dict[str, Any] | None
+    previous_origins: dict[str, str] | None
 
     pending_clarification: dict[str, Any] | None
     context_target: str | None
@@ -88,6 +89,7 @@ class GraphState(TypedDict, total=False):
     pending_policy_stop: dict[str, Any] | None
     detected_clarification: dict[str, Any] | None
     fresh_question: bool
+    db_data_ranges: dict[str, Any] | None
     semantic: dict[str, Any] | None
     interpret_rules: list[str]  # 해석 단계에서 적용한 규칙 (engine 규칙 앞에 붙인다)
 
@@ -136,6 +138,7 @@ def new_turn_state(session_id: str, question: str, target: str | None, turn: int
     return {
         "session_id": session_id,
         "fresh_question": False,
+        "db_data_ranges": None,
         "detected_clarification": None,
         "pending_policy_stop": None,
         "request_id": uuid.uuid4().hex,

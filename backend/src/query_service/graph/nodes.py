@@ -22,8 +22,10 @@ judge 노드는 Components.judge가 있을 때만 넣는다 (B2).
 
 from __future__ import annotations
 
+import inspect
 import time
 from collections.abc import Callable
+from functools import lru_cache
 from typing import Any
 
 from semantic_layer.clarification import (
@@ -32,8 +34,9 @@ from semantic_layer.clarification import (
     explicit_period,
     short_reply,
 )
+from semantic_layer.grounding import CatalogGrounding
 from semantic_layer.intent import IntentConditions
-from semantic_layer.service import redact_target_mentions
+from semantic_layer.service import INSURANCE_CATALOG, load_catalog, redact_target_mentions
 
 from query_service.contracts import InternalStatus, ReasonCode, Status
 from query_service.graph.state import GraphState, Turn, new_attempt_state
@@ -55,6 +58,9 @@ STAGE_JUDGE = "judge"
 
 # 엔진이 행 수 상한에서 결과를 잘랐을 때 근거(applied_rules)에 붙이는 문장
 TRUNCATED_RULE = "결과가 행 수 상한을 넘어 앞부분만 표시 (전체 건수 아님)"
+PARTIAL_RANGE_RULE = "요청 기간 중 데이터가 있는 구간만 집계"
+PARTIAL_SCOPE_KEYS = ("데이터 제공 범위", "실제 반영 기간")
+_UNSET_BOUNDS = object()
 STAGE_VALIDATION = "validation"
 EXHAUSTED_REASON = {
     STAGE_SEMANTIC: ReasonCode.ABSTAIN_SEMANTIC,
@@ -156,6 +162,58 @@ def _result_update(r: EngineResult) -> dict[str, Any]:
     }
 
 
+def _accepts_kwarg(fn: Callable[..., Any], name: str) -> bool:
+    params = inspect.signature(fn).parameters.values()
+    return any(p.name == name or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+def _resolve_ir_data_bounds(
+    db_ranges: dict[str, Any], ir: QueryIR
+) -> tuple[str, str] | None | object:
+    """QueryIR의 지표·기간 기준에 해당하는 권위 있는 DB 범위를 꺼낸다."""
+    if ir.period is None:
+        return _UNSET_BOUNDS
+    by_source = db_ranges.get("by_source") or {}
+    date_type = ir.period.date_type
+    matched: list[list[str] | None] = []
+    for metric in ir.metrics:
+        key = f"{metric}:{date_type}"
+        if key in by_source:
+            matched.append(by_source[key])
+    if not matched and date_type in by_source:
+        matched.append(by_source[date_type])
+    if not matched:
+        return _UNSET_BOUNDS
+    if any(span is None for span in matched):
+        return None
+    starts = [span[0] for span in matched if span is not None]
+    ends = [span[1] for span in matched if span is not None]
+    return (min(starts), max(ends))
+
+
+def _strip_pre_engine_partial_rules(rules: list[str]) -> list[str]:
+    return [
+        rule
+        for rule in rules
+        if rule != PARTIAL_RANGE_RULE and not rule.startswith("데이터 제공 범위:")
+    ]
+
+
+def _engine_partial_range_rule(scope: dict[str, str]) -> str | None:
+    avail = scope.get("데이터 제공 범위")
+    eff = scope.get("실제 반영 기간")
+    if isinstance(avail, str) and isinstance(eff, str) and "~" in avail and "~" in eff:
+        avail_dot = avail.replace("-", ".")
+        eff_dot = eff.replace("-", ".")
+        return f"데이터 제공 범위: {avail_dot} (실제 반영 구간: {eff_dot})"
+    return None
+
+
+@lru_cache(maxsize=1)
+def _insurance_grounding() -> CatalogGrounding:
+    return CatalogGrounding(load_catalog(INSURANCE_CATALOG))
+
+
 def make_nodes(
     c: Components, *, enable_result_validation: bool, max_retries: int
 ) -> dict[str, NodeFn]:
@@ -177,11 +235,12 @@ def make_nodes(
             return PendingClarification.model_validate(raw)
         return None
 
-    def policy(state, checker, status):
+    def policy(state, checker, status, *, extra_check_kwargs: dict[str, Any] | None = None):
         question = state["question"]
         history = current_history(state)
         pending = pending_for(state)
-        decision = checker.check(question, state.get("target"), history)
+        kw = extra_check_kwargs or {}
+        decision = checker.check(question, state.get("target"), history, **kw)
         if decision.hit:
             return _decision_update(status, decision)
         if pending is None:
@@ -190,7 +249,7 @@ def make_nodes(
         if kind == "cancel":
             return {}
         for text in pending.policy_inputs(question):
-            decision = checker.check(text, state.get("target"), history)
+            decision = checker.check(text, state.get("target"), history, **kw)
             if decision.hit:
                 stop = _decision_update(status, decision)
                 # An option or bare fragment cannot be a self-contained new query.
@@ -203,11 +262,34 @@ def make_nodes(
         update = policy(state, c.guard, Status.BLOCK)
         target = state.get("target")
         if "context_target" not in state or state["context_target"] != target:
-            update.update(previous_ir=None, pending_clarification=None, context_target=target)
+            update.update(
+                previous_ir=None,
+                previous_origins=None,
+                pending_clarification=None,
+                context_target=target,
+            )
         return update
 
     def scope(state: GraphState) -> dict[str, Any]:
-        return policy(state, c.scope, Status.ABSTAIN)
+        extra_kw: dict[str, Any] = {}
+        loaded_ranges: list[dict[str, Any]] = []
+        if hasattr(c.engine, "get_data_ranges") and _accepts_kwarg(
+            c.scope.check, "load_data_bounds"
+        ):
+            def _load_envelope() -> tuple[str, str] | None:
+                if not loaded_ranges:
+                    existing = state.get("db_data_ranges")
+                    loaded_ranges.append(
+                        existing if existing is not None else c.engine.get_data_ranges()
+                    )
+                env = loaded_ranges[0].get("envelope")
+                return (env[0], env[1]) if env else None
+
+            extra_kw["load_data_bounds"] = _load_envelope
+        update = policy(state, c.scope, Status.ABSTAIN, extra_check_kwargs=extra_kw)
+        if loaded_ranges:
+            update["db_data_ranges"] = loaded_ranges[0]
+        return update
 
     def clarify(state: GraphState) -> dict[str, Any]:
         pending = pending_for(state)
@@ -248,6 +330,13 @@ def make_nodes(
         previous = state.get("previous_ir")
         return QueryIR.model_validate(previous) if previous else None
 
+    def accepts_previous_origins(fn: Callable[..., Any]) -> bool:
+        params = inspect.signature(fn).parameters.values()
+        return any(
+            p.name == "previous_origins" or p.kind is inspect.Parameter.VAR_KEYWORD
+            for p in params
+        )
+
     def interpret(state: GraphState) -> dict[str, Any]:
         pending = pending_for(state)
         attempted = state.get("attempted_ir")
@@ -264,14 +353,36 @@ def make_nodes(
             history = []
         elif state.get("fresh_question"):
             history = []
+        prev_ir = previous_for_turn(state)
+        db_ranges = state.get("db_data_ranges")
+        if db_ranges is None and hasattr(c.engine, "get_data_ranges"):
+            db_ranges = c.engine.get_data_ranges()
+        extra_kwargs: dict[str, Any] = {}
+        if context:
+            extra_kwargs["pending_clarification"] = context
+        if (
+            prev_ir is not None
+            and (prev_origins := state.get("previous_origins"))
+            and accepts_previous_origins(c.interpreter.interpret)
+        ):
+            extra_kwargs["previous_origins"] = prev_origins
+        if db_ranges is not None and _accepts_kwarg(c.interpreter.interpret, "data_ranges"):
+            env = db_ranges.get("envelope")
+            extra_kwargs["data_start_month"] = env[0] if env else None
+            if env:
+                extra_kwargs["data_reference_month"] = env[1]
+            extra_kwargs["data_ranges"] = {
+                k: (v[0], v[1]) if v else None
+                for k, v in (db_ranges.get("by_source") or {}).items()
+            }
         i = c.interpreter.interpret(
             state["question"],
             state.get("target"),
             history,
-            previous_for_turn(state),
+            prev_ir,
             list(state.get("feedback", [])),
             attempted_ir=QueryIR.model_validate(attempted) if attempted else None,
-            **({"pending_clarification": context} if context else {}),
+            **extra_kwargs,
         )
         if pending and i.starts_new_question:
             return {
@@ -286,13 +397,60 @@ def make_nodes(
             }
         if stop := state.get("pending_policy_stop"):
             return stop
-        # Dates can be supplied in pieces ("2018년 사고 건수", then "3월만").
-        # Present the resolved dates to the same scope policy before executing.
-        if pending and i.resolved and not i.starts_new_question and i.query_ir.period:
-            decision = c.scope.check_period(i.query_ir.period)
-            if decision.hit:
-                return _decision_update(Status.ABSTAIN, decision)
+        # 정규화된 실제 기간(QueryIR.period)을 일반·미결 모두 동일 정책으로 검사 (BUG-05).
+        period_decision: Decision | None = None
+        source_bounds: tuple[str, str] | None | object = _UNSET_BOUNDS
+        if i.resolved and not i.starts_new_question and i.query_ir.period:
+            if db_ranges is not None and _accepts_kwarg(c.scope.check_period, "data_bounds"):
+                source_bounds = _resolve_ir_data_bounds(db_ranges, i.query_ir)
+                if source_bounds is not _UNSET_BOUNDS:
+                    period_decision = c.scope.check_period(
+                        i.query_ir.period, data_bounds=source_bounds
+                    )
+                else:
+                    period_decision = c.scope.check_period(i.query_ir.period)
+            else:
+                period_decision = c.scope.check_period(i.query_ir.period)
+            if period_decision.hit:
+                abstain_update = _decision_update(Status.ABSTAIN, period_decision)
+                if isinstance(source_bounds, tuple):
+                    abstain_update["scope"] = {
+                        "데이터 제공 범위": f"{source_bounds[0]}~{source_bounds[1]}"
+                    }
+                if i.semantic is not None:
+                    abstain_update["semantic"] = i.semantic.model_dump()
+                if db_ranges is not None:
+                    abstain_update["db_data_ranges"] = db_ranges
+                return abstain_update
         update = _interpretation_update(i)
+        if db_ranges is not None:
+            update["db_data_ranges"] = db_ranges
+        engine_authoritative = bool(getattr(c.engine, "authoritative_data_range", False))
+        if period_decision is not None and not period_decision.hit and not engine_authoritative:
+            if period_decision.applied_rules:
+                merged_rules = list(
+                    dict.fromkeys(
+                        [*update.get("interpret_rules", []), *period_decision.applied_rules]
+                    )
+                )
+                update["interpret_rules"] = merged_rules
+                update["applied_rules"] = merged_rules
+            if period_decision.message:
+                scope_info = dict(state.get("scope") or {})
+                if isinstance(source_bounds, tuple):
+                    ds, de = source_bounds
+                elif hasattr(c.scope, "data_start") and hasattr(c.scope, "data_end"):
+                    ds = c.scope.data_start.strftime("%Y-%m")
+                    de = c.scope.data_end.strftime("%Y-%m")
+                else:
+                    ds = de = None
+                if ds and de:
+                    eff_s = max(i.query_ir.period.start, ds)
+                    eff_e = min(i.query_ir.period.end, de)
+                    scope_info["데이터 제공 범위"] = f"{ds}~{de}"
+                    scope_info["실제 반영 기간"] = f"{eff_s}~{eff_e}"
+                update["scope"] = scope_info
+                update["message"] = period_decision.message
         detected = state.get("detected_clarification")
         if detected and (i.resolved or i.status == Status.CLARIFY):
             update = dict(detected)
@@ -306,18 +464,19 @@ def make_nodes(
         """IR이 질문의 뜻과 같은지 SQL을 만들기 전에 판정한다 (#26). 실행 결과는 넘기지 않는다."""
         assert c.judge is not None
         pending = pending_for(state)
-        question = state["question"]
+        query_ir = QueryIR.model_validate(state["query_ir"])
+        target_id = state.get("target") or query_ir.subject
+        question = redact_target_mentions(state["question"], target_id)
         extra = {}
         if pending:
             evidence = [
                 redact_target_mentions(t, pending.target_id)
-                for t in pending.user_evidence(question)
+                for t in pending.user_evidence(state["question"])
             ]
             extra["confirmed_context"] = evidence
-            question = redact_target_mentions(question, pending.target_id)
         d = c.judge.check(
             question,
-            QueryIR.model_validate(state["query_ir"]),
+            query_ir,
             previous_for_turn(state),
             **extra,
         )
@@ -345,7 +504,11 @@ def make_nodes(
             status=status.value,
             reason_code=d.reason_code,
             message=d.message,
-            clarify_options=list(d.clarify_options),
+            clarify_options=(
+                _insurance_grounding().display_clarify_options(d.clarify_options)
+                if status == Status.CLARIFY
+                else list(d.clarify_options)
+            ),
             query_ir=None,
             answer="",
             columns=[],
@@ -353,24 +516,13 @@ def make_nodes(
             sql=None,
         )
         if status == Status.CLARIFY and state.get("pending_conditions"):
-            conditions = dict(state["pending_conditions"])
-            disputed = {
-                "TIME_BASIS_CONFUSION": ("time_dimension",),
-                "METRIC_CONFUSION": ("metrics",),
-                "AGGREGATION_ERROR": ("dimensions", "group_by"),
-                "FILTER_MISSING": ("role", "time_dimension"),
-                "EXTRA_CONDITION": ("role", "time_dimension", "group_by", "dimensions", "metrics"),
-            }
-            for error in d.error_types:
-                for field in disputed.get(error, ()):
-                    conditions.pop(field, None)
-                    if field == "metrics":
-                        conditions["needs_metric_confirmation"] = True
-                        # Evidence starts after the disputed turn in the next checkpoint.
-                        conditions["metric_evidence_start"] = (
-                            len(pending.exchanges) + 2 if pending else 1
-                        )
-            update["pending_conditions"] = conditions
+            # Delegate slot invalidation to Semantic Layer so Backend stays decoupled
+            # from internal checkpoint keys (origins, disputed_fields, metric_evidence_start).
+            evidence_start = len(pending.exchanges) + 2 if pending else 1
+            invalidated = IntentConditions.model_validate(
+                state["pending_conditions"]
+            ).invalidate(d.error_types, evidence_start=evidence_start)
+            update["pending_conditions"] = invalidated.model_dump(mode="json")
         return update
 
     def engine(state: GraphState) -> dict[str, Any]:
@@ -389,9 +541,25 @@ def make_nodes(
         r = c.engine.run(ir, scope)
         update = _result_update(r)
         update["query_ir"] = state["query_ir"]
-        update["applied_rules"] = [*state.get("interpret_rules", []), *r.applied_rules]
-        if r.truncated:
-            update["applied_rules"].append(TRUNCATED_RULE)
+        engine_authoritative = bool(getattr(c.engine, "authoritative_data_range", False))
+        merged_scope = dict(state.get("scope") or {})
+        interpret_rules = list(state.get("interpret_rules", []))
+        if engine_authoritative:
+            for key in PARTIAL_SCOPE_KEYS:
+                merged_scope.pop(key, None)
+            interpret_rules = _strip_pre_engine_partial_rules(interpret_rules)
+            if r.status is EngineStatus.EXECUTED:
+                update["message"] = None
+        merged_scope.update(r.scope)
+        update["scope"] = merged_scope
+        engine_rules = list(r.applied_rules)
+        if engine_authoritative and r.status is EngineStatus.EXECUTED:
+            if partial_rule := _engine_partial_range_rule(r.scope):
+                engine_rules.append(partial_rule)
+        merged_rules = list(dict.fromkeys([*interpret_rules, *engine_rules]))
+        if r.truncated and TRUNCATED_RULE not in merged_rules:
+            merged_rules.append(TRUNCATED_RULE)
+        update["applied_rules"] = merged_rules
         update["failure"] = None
         if r.status is EngineStatus.RETRY:
             update["failure"] = {
@@ -473,6 +641,7 @@ def make_nodes(
         detail = failure["message"] if with_message else failure["code"]
         return {
             **new_attempt_state(),
+            "message": None,
             "attempted_ir": attempted,
             "feedback": [*state.get("feedback", []), detail],
             "retry_count": count + 1,
@@ -518,9 +687,16 @@ def make_nodes(
                         or IntentConditions(time_expression=explicit_period(state["question"])),
                     )
                 update["pending_clarification"] = pending.model_dump(mode="json")
-        # 답한 턴의 IR만 다음 턴 맥락(previous_ir)으로 남긴다. 그 밖의 턴은 이전 값을 유지한다.
+        # 답한 턴의 IR과 슬롯 출처만 다음 턴 맥락(previous_ir, previous_origins)으로 남긴다.
+        # 그 밖의 턴은 이전 값을 유지한다.
         if state["status"] == Status.ANSWER.value and state.get("query_ir"):
             update["previous_ir"] = state["query_ir"]
+            pc = state.get("pending_conditions")
+            update["previous_origins"] = (
+                dict(pc["origins"])
+                if isinstance(pc, dict) and isinstance(pc.get("origins"), dict)
+                else None
+            )
         return update
 
     nodes: dict[str, NodeFn] = {

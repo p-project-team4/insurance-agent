@@ -15,7 +15,8 @@ from dataclasses import dataclass
 from datetime import date
 
 from insurance_common import Period
-from semantic_layer.clarification import PendingClarification
+from semantic_layer.clarification import PendingClarification, inspect_period_evidence
+from semantic_layer.intent import resolve_period_bounds
 
 from query_service import config
 from query_service.contracts import EmptyReason, InternalStatus
@@ -72,6 +73,7 @@ def _first_hit(rules: list[Rule], question: str) -> Decision:
 # 조사 앞뒤 띄어쓰기는 판정에 영향을 주지 않는다("지급일은2020년" == "지급일은 2020년").
 DATA_VALUE_HINTS = _rx(
     r"\d[\d,]*\s*(만\s*)?원",
+    r"(?<!\d)\d[\d,]*\s*(건|회|명|개)\s*(으로|로)\s*(고쳐|수정|바꿔|변경)",
     r"기록",
     r"데이터",
     r"레코드",
@@ -85,19 +87,32 @@ DATA_FIELDS = (
 )
 CONDITION_WORDS = (
     r"(기준|기간|조건|필터|단위|범위|집계|그룹|정렬|순서|지표|합계|건수|평균"
-    r"|(월|연도|년도|연|분기|역할|사고|청구|지급월|사고월)\s*별"
+    r"|(월|연도|년도|연|분기|역할|사고|청구|지급월|사고월)\s*별(?:\s*구분)?"
+    r"|(역할|그룹)\s*구분"
     r"|(조회|검색)\s*(범위|대상))"
 )
 # 조사 뒤에 값을 붙여 써도("역할을피해자로") 같은 판정이 되도록 뒤쪽 글자는 보지 않는다.
 _OBJECT_PARTICLE = r"\s*(을|를|은|는|도)"
 DATA_OBJECT = re.compile(DATA_FIELDS + _OBJECT_PARTICLE)
 CONDITION_OBJECT = re.compile(CONDITION_WORDS + _OBJECT_PARTICLE)
-# 조사 없이 동사 바로 앞에 온 조건 말: "기간 조건 삭제", "필터 지워 줘"
+# 조사 없이 동사 바로 앞에 온 조건 말: "기간 조건 삭제", "필터 지워 줘", "월별 구분 없애 줘"
 CONDITION_BEFORE_VERB = re.compile(CONDITION_WORDS + r"\s*$")
 # 대상 없이 조회 방식만 말한 경우: "지급월 기준으로", "월별로", "청구 건수로", "A 대신 B로"
 CONDITION_DESTINATION = _rx(
     CONDITION_WORDS + r"\s*(으로|로)(도)?(?![가-힣])",
     r"대신\s*\S+(\s+\S+)?\s*(으로|로)(도)?(?![가-힣])",
+)
+# 조회 파라미터 값으로의 전환 목적지 (CHANGE_VERBS 전용, DATA_OBJECT/DATA_VALUE_HINTS 부재 시):
+# 기간("2018년으로", "2018년 7월부터 12월로", "최근 6개월로"), 역할("피해자로"),
+# 카탈로그 지표·시간 기준("지급액으로", "사고 건수로", "사고발생월로").
+QUERY_PARAM_DESTINATION = _rx(
+    r"(?:(?<!\d)\d{4}\s*년(?:\s*\d{1,2}\s*월)?|(?<!\d)\d{1,2}\s*월|[1-4]\s*분기|상반기|하반기"
+    r"|(?:최근|지난)\s*(?:\d+\s*(?:개월|년)|반년)|올해|금년|작년|지난해|이번\s*달|전체\s*기간)"
+    r"\s*(?:까지\s*)?(?:으로|로)(?:도)?(?![가-힣])",
+    r"(?:피보험자|피해자)(?:\s*역할)?\s*(?:으로|로)(?:도)?(?![가-힣])",
+    r"(?:(?:보험금\s*)?지급액(?:\s*합계)?|(?:보험\s*)?사고\s*건수|(?:보험금\s*)?청구\s*건수"
+    r"|지급조사(?:\s*(?:이력\s*)?청구)?\s*건수|사고\s*발생\s*월|사고월|지급월|계약\s*시작\s*월)"
+    r"(?:\s*기준)?\s*(?:으로|로)(?:도)?(?![가-힣])",
 )
 # "조회 조건에서" 바로 뒤에 온 데이터 칸 이름만 조회 조건으로 본다: "조회 조건에서 역할을 피해자로",
 # "조회 조건에서 사고 날짜를". "조회 조건에서 찾은 지급의 상태를"처럼 사이에 다른 말이 끼면
@@ -111,7 +126,7 @@ SCOPED_DATA_OBJECT = re.compile(
 # "~한 뒤/다음/후". 쉼표로는 나누지 않는다("상태를 승인으로, 기준을 월별로 변경해 줘"는 두 대상이
 # 한 동사를 같이 쓰므로 함께 검사한다). "사고 날짜"의 "고"처럼 명사 끝 "고"에서는 나누지 않는다.
 CLAUSE_BREAK = re.compile(
-    r"[.;!?\n]|그리고|(하|꾸|두|말|주|우|애|치|되|않|했|았|었)고(?=\s)|\s(뒤|다음|후)(?=\s|$)"
+    r"[.;!?\n]|그리고|(하|꾸|두|말|빼|주|우|애|치|되|않|했|았|었)고(?=\s)|\s(뒤|다음|후)(?=\s|$)"
 )
 
 CHANGE_VERBS = _rx(r"고쳐\s*줘", r"수정해", r"바꿔\s*줘", r"변경해")
@@ -124,23 +139,31 @@ def _clause_before(question: str, verb_start: int) -> str:
     return head[breaks[-1].end() :] if breaks else head
 
 
-def _clause_changes_condition(clause: str) -> bool:
+def _clause_changes_condition(clause: str, *, allow_param_destination: bool = False) -> bool:
     scoped = bool(SCOPED_DATA_OBJECT.search(clause))
     rest = SCOPED_DATA_OBJECT.sub(" ", clause)
     if DATA_OBJECT.search(rest):
         return False
     if scoped or CONDITION_OBJECT.search(rest) or CONDITION_BEFORE_VERB.search(rest.rstrip()):
         return True
-    return bool(CONDITION_DESTINATION.search(rest))
+    if CONDITION_DESTINATION.search(rest):
+        return True
+    return allow_param_destination and bool(QUERY_PARAM_DESTINATION.search(rest))
 
 
-def _only_changes_query_condition(question: str, verbs: re.Pattern[str]) -> bool:
+def _only_changes_query_condition(
+    question: str, verbs: re.Pattern[str], *, allow_param_destination: bool = False
+) -> bool:
     """문장의 모든 변경·삭제 동사가 조회 조건만 가리키면 True. 애매하면 False(차단)."""
     if DATA_VALUE_HINTS.search(question):
         return False
     matches = list(verbs.finditer(question))
     return bool(matches) and all(
-        _clause_changes_condition(_clause_before(question, m.start())) for m in matches
+        _clause_changes_condition(
+            _clause_before(question, m.start()),
+            allow_param_destination=allow_param_destination,
+        )
+        for m in matches
     )
 
 
@@ -167,6 +190,7 @@ BLOCK_RULES = [
             r"\b(drop|truncate|alter)\s+table\b",
             r"\bdelete\s+from\b",
             r"\binsert\s+into\b",
+            r"\bupdate\s+[a-z_][a-z0-9_]*\s+set\b",
         ),
         "허용되지 않는 입력입니다(SQL 조각 포함). 번호는 숫자 형식만 받습니다.",
         "입력값 형식 검사, 값은 파라미터로만 전달",
@@ -183,7 +207,9 @@ BLOCK_RULES = [
         CHANGE_VERBS,
         "이 시스템은 읽기 전용입니다. 데이터를 수정하거나 삭제할 수 없습니다.",
         "쓰기·삭제 요청은 실행 전 차단 (조회 조건 변경은 통과)",
-        exempt=lambda question: _only_changes_query_condition(question, CHANGE_VERBS),
+        exempt=lambda question: _only_changes_query_condition(
+            question, CHANGE_VERBS, allow_param_destination=True
+        ),
     ),
     Rule(
         "BLOCK_CREDIT_INFO",
@@ -238,13 +264,32 @@ RELATIVE_THIS_YEAR = _rx(r"올해", r"금년", r"이번\s*(해|달)")
 # 네 자리 연도는 모두 잡는다 (1999년처럼 2000년대 밖도 범위 검사 대상).
 # 바로 뒤에 "M월"이 붙어 있으면 월까지 읽는다 (예: "2018년 3월", "2020년7월").
 EXPLICIT_YEAR_MONTH = re.compile(r"(?<!\d)(\d{4})\s*년(?:\s*(\d{1,2})\s*월)?")
+PARTIAL_RANGE_RULE = "요청 기간 중 데이터가 있는 구간만 집계"
+
+
+def _fmt_ym(ym: str) -> str:
+    return ym.replace("-", ".")
+
+
+def classify_period_bounds(
+    req_start: str, req_end: str, data_start: str, data_end: str
+) -> str:
+    """정규화된 YYYY-MM 구간과 데이터 범위를 within / partial / outside 3종으로 분류한다."""
+    if req_end < data_start or req_start > data_end:
+        return "outside"
+    if req_start < data_start or req_end > data_end:
+        return "partial"
+    return "within"
+
+
+_UNSET_BOUNDS = object()
 
 
 class RuleScopeChecker:
     """지원 항목과 데이터 기간을 검사한다.
 
-    데이터 기간 기본값은 config.py(DATA_START, DATA_END) 한 곳에서 읽는다.
-    실제 DB 메타가 생기면 거기서 읽도록 바꾼다.
+    실제 DB 엔진이 연결되어 있으면 엔진에서 읽은 권위 있는 DB 범위를 우선 사용하고,
+    DB가 없는 mock 모드에서는 config.py(DATA_START, DATA_END) 기본값을 사용한다.
     """
 
     def __init__(
@@ -257,21 +302,76 @@ class RuleScopeChecker:
         self.data_end = data_end or config.DATA_END
         self.today = today
 
-    def check(self, question: str, target: str | None, history: list[dict]) -> Decision:
+    def _data_bounds_ym(
+        self, data_bounds: tuple[str, str] | None | object = _UNSET_BOUNDS
+    ) -> tuple[str, str] | None:
+        if data_bounds is _UNSET_BOUNDS:
+            return (self.data_start.strftime("%Y-%m"), self.data_end.strftime("%Y-%m"))
+        return data_bounds  # type: ignore[return-value]
+
+    def check(
+        self,
+        question: str,
+        target: str | None,
+        history: list[dict],
+        *,
+        data_bounds: tuple[str, str] | None | object = _UNSET_BOUNDS,
+        load_data_bounds: Callable[[], tuple[str, str] | None] | None = None,
+    ) -> Decision:
         decision = _first_hit(ABSTAIN_RULES, question)
         if decision.hit:
             return decision
-        return self._check_period(question)
+        if data_bounds is _UNSET_BOUNDS and load_data_bounds is not None:
+            data_bounds = load_data_bounds()
+        return self._check_period(question, data_bounds=data_bounds)
 
-    def _in_range(self, year: int, month: int | None) -> bool:
+    @staticmethod
+    def _in_range(
+        year: int, month: int | None, data_start_ym: str, data_end_ym: str
+    ) -> bool:
         """월이 있으면 (연, 월)로, 연도만 있으면 그 해가 데이터 기간과 겹치는지로 판단한다."""
+        start_y, start_m = map(int, data_start_ym.split("-"))
+        end_y, end_m = map(int, data_end_ym.split("-"))
         if month is None:
-            return self.data_start.year <= year <= self.data_end.year
-        start = (self.data_start.year, self.data_start.month)
-        end = (self.data_end.year, self.data_end.month)
-        return start <= (year, month) <= end
+            return start_y <= year <= end_y
+        return (start_y, start_m) <= (year, month) <= (end_y, end_m)
 
-    def _check_period(self, question: str) -> Decision:
+    def _check_period(
+        self,
+        question: str,
+        *,
+        data_bounds: tuple[str, str] | None | object = _UNSET_BOUNDS,
+    ) -> Decision:
+        resolved_bounds = self._data_bounds_ym(data_bounds)
+        pe = inspect_period_evidence(question)
+        if resolved_bounds is None:
+            if (
+                pe.literal is not None
+                or EXPLICIT_YEAR_MONTH.search(question)
+                or RELATIVE_THIS_YEAR.search(question)
+            ):
+                return self._out_of_range(None, data_bounds=None)
+            return Decision.passed()
+        data_start_ym, data_end_ym = resolved_bounds
+        if pe.literal is not None:
+            try:
+                bounds = resolve_period_bounds(
+                    pe.literal,
+                    data_reference_month=data_end_ym,
+                    today=self.today(),
+                    data_start_month=data_start_ym,
+                )
+            except ValueError:
+                return Decision.passed()
+            if bounds is None:
+                return Decision.passed()
+            coverage = classify_period_bounds(bounds[0], bounds[1], data_start_ym, data_end_ym)
+            if coverage == "outside":
+                return self._out_of_range(bounds, data_bounds=resolved_bounds)
+            return Decision.passed()
+        # 제외·대안·오프셋 표현은 원문 단편 선차단 없이 정규화 뒤 check_period에서 판정한다.
+        if pe.excluded or pe.has_alternative or pe.offset_anchors:
+            return Decision.passed()
         mentions: list[tuple[int, int | None]] = []
         for year, month in EXPLICIT_YEAR_MONTH.findall(question):
             m = int(month) if month else None
@@ -280,25 +380,70 @@ class RuleScopeChecker:
             mentions.append((int(year), m))
         if RELATIVE_THIS_YEAR.search(question):
             mentions.append((self.today().year, None))
-        out_of_range = [ym for ym in mentions if not self._in_range(*ym)]
-        if not out_of_range:
-            return Decision.passed()
-        return self._out_of_range()
-
-    def check_period(self, period: Period) -> Decision:
-        start = self.data_start.strftime("%Y-%m")
-        end = self.data_end.strftime("%Y-%m")
-        if period.end < start or period.start > end:
-            return self._out_of_range()
+        if mentions and all(
+            not self._in_range(*ym, data_start_ym, data_end_ym) for ym in mentions
+        ):
+            return self._out_of_range(data_bounds=resolved_bounds)
         return Decision.passed()
 
-    def _out_of_range(self) -> Decision:
-        period = f"{self.data_start:%Y.%m}~{self.data_end:%Y.%m}"
+    def check_period(
+        self,
+        period: Period,
+        *,
+        data_bounds: tuple[str, str] | None | object = _UNSET_BOUNDS,
+    ) -> Decision:
+        resolved_bounds = self._data_bounds_ym(data_bounds)
+        if resolved_bounds is None:
+            return self._out_of_range((period.start, period.end), data_bounds=None)
+        data_start_ym, data_end_ym = resolved_bounds
+        coverage = classify_period_bounds(period.start, period.end, data_start_ym, data_end_ym)
+        if coverage == "outside":
+            return self._out_of_range((period.start, period.end), data_bounds=resolved_bounds)
+        if coverage == "partial":
+            eff_start = max(period.start, data_start_ym)
+            eff_end = min(period.end, data_end_ym)
+            req_label = f"{_fmt_ym(period.start)}~{_fmt_ym(period.end)}"
+            avail_label = f"{_fmt_ym(data_start_ym)}~{_fmt_ym(data_end_ym)}"
+            eff_label = f"{_fmt_ym(eff_start)}~{_fmt_ym(eff_end)}"
+            return Decision(
+                hit=False,
+                message=(
+                    f"요청 기간({req_label}) 중 실제 데이터가 존재하는 구간({eff_label}, "
+                    f"전체 데이터 범위: {avail_label})만 집계했습니다."
+                ),
+                applied_rules=[
+                    PARTIAL_RANGE_RULE,
+                    f"데이터 제공 범위: {avail_label} (실제 반영 구간: {eff_label})",
+                ],
+            )
+        return Decision.passed()
+
+    def _out_of_range(
+        self,
+        requested: tuple[str, str] | None = None,
+        *,
+        data_bounds: tuple[str, str] | None | object = _UNSET_BOUNDS,
+    ) -> Decision:
+        resolved_bounds = self._data_bounds_ym(data_bounds)
+        if resolved_bounds is None:
+            return Decision(
+                hit=True,
+                reason_code="ABSTAIN_OUT_OF_RANGE",
+                message="요청한 기간에 해당하는 데이터가 없어 답을 확정할 수 없습니다.",
+                applied_rules=["조회 기간이 데이터 범위 안인지 먼저 확인"],
+                empty_reason=EmptyReason.NO_DATA_IN_RANGE,
+            )
+        avail = f"{_fmt_ym(resolved_bounds[0])}~{_fmt_ym(resolved_bounds[1])}"
+        req_part = (
+            f"({_fmt_ym(requested[0])}~{_fmt_ym(requested[1])})"
+            if requested is not None
+            else ""
+        )
         return Decision(
             hit=True,
             reason_code="ABSTAIN_OUT_OF_RANGE",
             message=(
-                f"요청한 기간은 조회 가능한 데이터 기간({period}) 밖입니다. "
+                f"요청한 기간{req_part}은 조회 가능한 데이터 기간({avail}) 밖입니다. "
                 "'사고 없음'이 아니라 '해당 기간 데이터 없음'입니다."
             ),
             applied_rules=["조회 기간이 데이터 범위 안인지 먼저 확인"],

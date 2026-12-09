@@ -8,8 +8,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from client import normalize  # noqa: E402
 from mock_data import mock_answer  # noqa: E402
 from report import _evidence_md  # noqa: E402
-from semantic import (PASSED, REFERENCED, applied_rules, engine_rules, ir_dimensions,  # noqa: E402
-                      query_conditions, semantic_evidence, time_basis_text)  # noqa: E402
+from semantic import (PASSED, REFERENCED, applied_rules, engine_rules, escape_markdown_tilde,  # noqa: E402
+                      ir_dimensions, query_conditions, semantic_evidence, time_basis_text)  # noqa: E402
 
 RESP = {
     "status": "ANSWER",
@@ -51,6 +51,10 @@ def test_time_basis_texts():
     assert time_basis_text("explicit") == "질문에 기간이 명시되어 그대로 사용"
     assert time_basis_text("previous_ir") == "마지막 성공 조회의 기간을 이어받음"
     assert time_basis_text("current_date=2026-12-05") == "오늘 날짜(2026-12-05)를 기준으로 계산"
+    assert (
+        time_basis_text("available_range=2018-06..2020-06")
+        == "가용 데이터 전체 범위(2018.06 ~ 2020.06) 적용"
+    )
     assert time_basis_text(None) is None
 
 
@@ -114,3 +118,25 @@ def test_mock_ir_table_rules_consistent():
         assert set(sem["semantic_rules"]) <= allowed
         assert len(r["table"]["rows"]) == r["evidence"]["row_count"]
         assert not set(engine_rules(r)) & set(sem["semantic_rules"] + sem["constraint_rules"])
+
+
+def test_escape_markdown_tilde_prevents_gfm_strikethrough_on_notices():
+    partial_msg = (
+        "요청 기간(2018.01~2018.12) 중 실제 데이터가 존재하는 구간(2018.07~2018.12, "
+        "전체 데이터 범위: 2018.07~2020.06)만 집계했습니다."
+    )
+    out_of_range_msg = (
+        "요청한 기간(2025.01~2025.12)은 조회 가능한 데이터 기간(2018.07~2020.06) 밖입니다."
+    )
+    full_range_basis = time_basis_text("available_range=2018-07..2020-06")
+    recent_basis = time_basis_text("data_reference_month=2020-06")
+
+    for text in (partial_msg, out_of_range_msg, full_range_basis, recent_basis):
+        escaped = escape_markdown_tilde(text)
+        # Every '~' is preceded by '\', so GFM never pairs two unescaped '~' into <del>.
+        assert escaped.count("~") == escaped.count("\\~")
+        # Idempotent if applied more than once
+        assert escape_markdown_tilde(escaped) == escaped
+
+    assert escape_markdown_tilde(None) == ""
+    assert escape_markdown_tilde("") == ""

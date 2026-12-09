@@ -58,7 +58,10 @@ def _month(ym: str) -> str:
     return f"{year}년 {int(month)}월" if month else ym
 
 
-def _lead_text(ir: dict[str, Any] | None) -> str:
+def _lead_text(
+    ir: dict[str, Any] | None,
+    partial_range: tuple[str, str, str, str] | None = None,
+) -> str:
     """'2018년 6월~2020년 6월(사고발생월 기준, 피해자로 관련된 건) ' 같은 머리말."""
     ir = ir or {}
     notes = []
@@ -66,7 +69,15 @@ def _lead_text(ir: dict[str, Any] | None) -> str:
     span = ""
     if period:
         start, end = period.get("start"), period.get("end")
-        span = _month(start) if start == end else f"{_month(start)}~{_month(end)}"
+        req_span = _month(start) if start == end else f"{_month(start)}~{_month(end)}"
+        if partial_range is not None:
+            avail_s, avail_e, eff_s, eff_e = partial_range
+            eff_span = _month(eff_s) if eff_s == eff_e else f"{_month(eff_s)}~{_month(eff_e)}"
+            avail_span = f"{_month(avail_s)}~{_month(avail_e)}"
+            span = f"요청하신 {req_span} 중 데이터가 존재하는 {eff_span}"
+            notes.append(f"전체 데이터 범위: {avail_span}")
+        else:
+            span = req_span
         if basis := DATE_TYPE_LABELS.get(period.get("date_type", ""), ""):
             notes.append(f"{basis} 기준")
     if role := ROLE_LABELS.get(ir.get("role") or ""):
@@ -92,12 +103,18 @@ def compose_answer(
     *,
     empty_reason: str | None = None,
     truncated: bool = False,
+    partial_range: tuple[str, str, str, str] | None = None,
 ) -> str:
     """컬럼 ID와 행으로 한두 문장을 만든다. 만들 수 없으면 빈 문자열."""
     if not columns:
         return ""
     metrics, dimensions = _catalog()
-    lead = _lead_text(query_ir)
+    lead = _lead_text(query_ir, partial_range=partial_range)
+    partial_suffix = (
+        " 요청 기간 전체가 아닌 가용 데이터 구간만의 부분 집계 결과입니다."
+        if partial_range is not None
+        else ""
+    )
 
     metric_cols = [i for i, c in enumerate(columns) if c in metrics]
     dim_cols = [i for i, c in enumerate(columns) if c not in metrics]
@@ -105,7 +122,7 @@ def compose_answer(
         return ""
 
     if not rows:
-        return f"{lead}조건에 맞는 기록이 없습니다.".strip()
+        return f"{lead}조건에 맞는 기록이 없습니다.{partial_suffix}".strip()
 
     if not dim_cols and len(rows) == 1:
         values, missing = [], []
@@ -124,11 +141,15 @@ def compose_answer(
             sentences.append(f"{head}{names} 조건에 맞는 기록이 없어 비워 두었습니다.")
         elif empty_reason == "NO_MATCH":
             sentences.append("조건에 맞는 기록이 없었습니다.")
+        if partial_suffix:
+            sentences.append(partial_suffix.strip())
         return " ".join(sentences)
 
     group = ", ".join(dimensions.get(columns[i], columns[i]) for i in dim_cols) or "구간"
     names = ", ".join(metrics[columns[i]][0] for i in metric_cols)
     sentence = f"{lead}{group}별 {_object(names)} {len(rows)}개 구간으로 나눠 표에 정리했습니다."
+    if partial_suffix:
+        sentence += partial_suffix
     if truncated:
         sentence += " 결과가 많아 앞부분만 표시했습니다."
     return sentence

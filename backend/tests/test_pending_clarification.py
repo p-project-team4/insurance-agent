@@ -110,7 +110,7 @@ def test_repeat_and_choose_without_executing_intermediate_ir(choice):
         },
         {"status": "RESOLVED", "time_dimension": "payment_month"},
     )
-    original = "2018년에 직접 받은 금액은?"
+    original = "2018년 지급액 합계는?"
     d.ask(original)
     assert d.ask("피보험자로만").clarify_options == options
     assert d.ask("네").clarify_options == options
@@ -129,6 +129,41 @@ def test_repeat_and_choose_without_executing_intermediate_ir(choice):
     pending = request["pending_clarification"]
     assert pending["original_question"] == original
     assert pending["exchanges"][0]["reply"] == "피보험자로만"
+
+
+def test_personal_receipt_requires_explicit_scope_consent_across_role_and_basis_replies():
+    """Negative & positive regression for payment_attribution_scope across pending turns."""
+    options = ["사고월 기준", "지급월 기준"]
+    d = Dialogue(
+        PAYMENT,
+        {
+            "status": "CLARIFY",
+            "pending_action": "continue",
+            "clarification": "어느 시점을 기준으로 볼까요?",
+            "clarify_options": options,
+            "role": "insured",
+            "metrics": ["paid_amount_sum"],
+        },
+        {"status": "RESOLVED", "time_dimension": "payment_month"},
+        ACCEPT,
+    )
+    assert d.ask("2018년에 직접 받은 금액은?").status == "CLARIFY"
+    assert d.ask("피보험자로만").status == "CLARIFY"
+    # Choosing basis alone must NOT execute without scope consent.
+    basis_turn = d.ask("2번")
+    assert basis_turn.status == "CLARIFY"
+    d.engine.run.assert_not_called()
+    assert d.state()["pending_clarification"]["conditions"]["needs_payment_scope_consent"] is True
+    # Only after explicit consent does Engine run with role + payment_month preserved.
+    final = d.ask("네")
+    assert final.status == "ANSWER"
+    assert d.engine.run.call_count == 1
+    assert final.evidence.query_ir["role"] == "insured"
+    assert final.evidence.query_ir["period"] == {
+        "start": "2018-01",
+        "end": "2018-12",
+        "date_type": "payment_month",
+    }
 
 
 @pytest.mark.parametrize("reply", ["아니요", "취소", "이번 조회는 그만할게"])
@@ -170,7 +205,7 @@ def test_new_independent_question_gets_its_own_clarification_and_retry():
 
 def test_retry_preserves_pending_context_until_answer():
     d = Dialogue(CLAIM, PAYMENT, dict(ACCEPT, metrics=["unknown"]), ACCEPT)
-    d.ask("청구 건수는?")
+    d.ask("2019년 청구 건수는?")
     d.ask("2018년 수령액은?")
     assert d.ask("네").status == "ANSWER"
     first, retry = d.requests[-2:]
@@ -318,11 +353,57 @@ def test_engine_clarify_does_not_checkpoint_candidate_ir():
     assert state["pending_clarification"]["prompt"]["message"] == "다른 기준으로 조회할까요?"
 
 
-@pytest.mark.parametrize(("choice", "expected"), [("1번", "ANSWER"), ("2번", "BLOCK")])
-def test_only_the_chosen_option_is_considered(choice, expected):
-    d = Dialogue(dict(PAYMENT, clarify_options=["청구 건수", "신용 정보"]), ACCEPT)
-    d.ask("2018년 지급액은?")
-    assert d.ask(choice).status == expected
+def test_only_the_chosen_option_is_considered():
+    """for_choice isolates only the selected option across match, mismatch, and block paths."""
+    options = ["청구 건수", "신용 정보"]
+
+    # 1. Chosen option ('청구 건수') + matching interpretation -> ANSWER ('신용 정보' excluded).
+    matched = Dialogue(
+        dict(PAYMENT, clarify_options=options),
+        {"status": "RESOLVED", "pending_action": "continue", "metrics": ["claim_count"]},
+    )
+    matched.ask("2018년 지급액은?")
+    ans = matched.ask("1번")
+    assert ans.status == "ANSWER"
+    assert matched.engine.run.call_count == 1
+    assert matched.requests[-1]["question"] == "청구 건수"
+    assert matched.requests[-1]["pending_clarification"]["prompt"]["options"] == ["청구 건수"]
+    ir = matched.engine.run.call_args.args[0]
+    assert (ir.subject, ir.role, ir.metrics, ir.dimensions, ir.group_by) == (
+        "101",
+        None,
+        ["claim_count"],
+        [],
+        [],
+    )
+    assert (ir.period.date_type, ir.period.start, ir.period.end) == (
+        "accident_month",
+        "2018-01",
+        "2018-12",
+    )
+
+    # 2. Chosen option ('청구 건수') + conflicting candidate -> CLARIFY (never silent wrong metric).
+    mismatched = Dialogue(dict(PAYMENT, clarify_options=options), ACCEPT)
+    mismatched.ask("2018년 지급액은?")
+    stop = mismatched.ask("1번")
+    assert stop.status == "CLARIFY"
+    assert stop.evidence.query_ir is None
+    mismatched.engine.run.assert_not_called()
+    cond = mismatched.state()["pending_clarification"]["conditions"]
+    assert cond["metrics"] == []
+    assert cond["needs_metric_confirmation"] is True
+    assert cond["metric_evidence_start"] == 2
+
+    # 3. Forbidden option ('신용 정보') -> BLOCK before interpreter or engine.
+    blocked = Dialogue(dict(PAYMENT, clarify_options=options), ACCEPT)
+    blocked.ask("2018년 지급액은?")
+    deny = blocked.ask("2번")
+    assert deny.status == "BLOCK"
+    assert deny.reason_code == "BLOCK_CREDIT_INFO"
+    assert deny.evidence.query_ir is None
+    blocked.engine.run.assert_not_called()
+    assert len(blocked.requests) == 1
+    assert blocked.state()["pending_clarification"] is None
 
 
 def test_resolved_month_from_separate_turns_runs_through_existing_scope():

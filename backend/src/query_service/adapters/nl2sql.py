@@ -22,7 +22,7 @@ nl2sql_core는 backend의 필수 의존성이 아니다.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from query_service import config
 from query_service.ports import EngineResult, QueryIR, Scope
@@ -52,11 +52,44 @@ class Nl2SqlEngineAdapter:
     테스트에서는 가짜 실행기(session()/execute()/data_range()를 가진 객체)를 넘겨 DB 없이 돌린다.
     """
 
+    authoritative_data_range = True
+
     def __init__(self, executor: Executor | None = None) -> None:
         self.executor = executor if executor is not None else readonly_executor()
         # 엔진 패키지의 실행기(PostgresExecutor 등)면 실제 DB에 붙는다.
         # 테스트용 가짜 실행기는 False라서 허용 범위 안전장치(#43)에 걸리지 않는다.
         self.uses_real_db = type(self.executor).__module__.startswith("nl2sql_core")
+
+    def get_data_ranges(self) -> dict[str, Any]:
+        """실제 DB의 소스별 가용 기간을 조회해 논리 키와 전체 envelope으로 반환한다 (캐시 안 함)."""
+        from nl2sql_core.engine import data_ranges, range_source_for_query
+        from nl2sql_core.engine.catalog import ACCD, METRICS, PMNT, PMNTDTL
+
+        raw = data_ranges(self.executor)
+        by_source: dict[str, list[str] | None] = {}
+        for metric_id in METRICS:
+            for date_type in ("accident_month", "payment_month"):
+                src = range_source_for_query([metric_id], date_type)
+                if src is not None:
+                    span = raw.get(src)
+                    by_source[f"{metric_id}:{date_type}"] = list(span) if span is not None else None
+        accd_span = raw.get((ACCD, "accd_dt"))
+        by_source["accident_month"] = list(accd_span) if accd_span is not None else None
+        pmnt_spans = [
+            span
+            for src in ((PMNT, "pmnt_dt"), (PMNTDTL, "pmnt_dt"))
+            if (span := raw.get(src)) is not None
+        ]
+        by_source["payment_month"] = (
+            [min(s for s, _ in pmnt_spans), max(e for _, e in pmnt_spans)]
+            if pmnt_spans
+            else None
+        )
+        non_empty = [span for span in raw.values() if span is not None]
+        envelope = (
+            [min(s for s, _ in non_empty), max(e for _, e in non_empty)] if non_empty else None
+        )
+        return {"envelope": envelope, "by_source": by_source}
 
     def run(self, ir: QueryIR, scope: Scope) -> EngineResult:
         from nl2sql_core.engine import run as engine_run
