@@ -22,6 +22,7 @@ from query_service.judge import (
     claude_judge,
     decide,
 )
+from query_service.judge.decision import NO_PERIOD, stated_period
 
 IR = QueryIR(
     subject="A",
@@ -202,8 +203,25 @@ def test_incomplete_response_is_failure(resp: SimpleNamespace) -> None:
 )
 def test_off_format_response_is_failure(text: str) -> None:
     """JSON이 아니거나 판정 규칙에 어긋나면(PASS인데 오류 종류가 있음) 판정 실패다."""
-    judge = make_judge(fake_client(response(text=text)))
-    assert judge(JudgeRequest(question=QUESTION, query_ir=IR)) is None
+    client = fake_client(response(text=text))
+    assert make_judge(client)(JudgeRequest(question=QUESTION, query_ir=IR)) is None
+    assert client.messages.create.call_count == 2  # 한 번 더 불러 보고 그래도 다르면 실패
+
+
+def test_off_format_response_is_retried_once() -> None:
+    """형식 규칙에 어긋난 응답 뒤에 맞는 응답이 오면 그 판정을 쓴다."""
+    bad = json.dumps({"verdict": "RETRY", "error_types": [], "reason": "다릅니다."})
+    client = Mock()
+    client.messages.create.side_effect = [response(text=bad), response()]
+    result = make_judge(client)(JudgeRequest(question=QUESTION, query_ir=IR))
+    assert result is not None and result.verdict == "PASS"
+    assert client.messages.create.call_count == 2
+
+
+def test_incomplete_response_is_not_retried() -> None:
+    client = fake_client(response(stop_reason="max_tokens"))
+    assert make_judge(client)(JudgeRequest(question=QUESTION, query_ir=IR)) is None
+    assert client.messages.create.call_count == 1
 
 
 def test_api_error_is_raised() -> None:
@@ -228,3 +246,186 @@ def test_service_check_builds_request_and_decides() -> None:
 
     assert d.action == "RETRY" and d.failure_code == "JUDGE_METRIC_CONFUSION"
     assert seen == [JudgeRequest(question=QUESTION, query_ir=IR, previous_ir=PREVIOUS_IR)]
+
+
+# ---------------------------------------------------------------- 코드 규칙 (#72)
+
+A09 = "2018년 9월 보험금 청구는 몇 건이야?"
+
+
+def claim_ir(
+    date_type: str = "accident_month",
+    metrics=("claim_count",),
+    month: str = "2018-09",
+    group_by=(),
+) -> QueryIR:
+    return QueryIR(
+        subject="A",
+        metrics=list(metrics),
+        period=Period(start=month, end=month, date_type=date_type),
+        group_by=list(group_by),
+    )
+
+
+def time_basis_retry(request: JudgeRequest) -> JudgeVerdict:
+    return verdict(
+        verdict="RETRY", error_types=["TIME_BASIS_CONFUSION"], reason="질문은 청구 접수월입니다."
+    )
+
+
+def passing(request: JudgeRequest) -> JudgeVerdict:
+    return verdict()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("2018년 9월 보험금 청구는 몇 건이야?", ("2018-09", "2018-09")),
+        ("2019년 사고는 몇 건이야?", ("2019-01", "2019-12")),
+        ("2018년 7월부터 2020년 6월까지 사고 건수", ("2018-07", "2020-06")),
+        ("2018년 7월부터 12월까지 청구", ("2018-07", "2018-12")),
+        ("그럼 같은 조건으로 사고는 몇 건이야?", NO_PERIOD),
+        ("작년 사고는 몇 건이야?", None),  # 상대 표현은 읽지 않는다
+        ("2020년 1분기 보험금 청구 건수는?", None),
+        ("2018년이랑 2019년 사고", None),  # 연도가 둘
+        ("9월 청구 건수", None),  # 연도가 없다
+        ("2018년 13월 사고", None),
+    ],
+)
+def test_stated_period(text: str, expected) -> None:
+    assert stated_period(text) == expected
+
+
+def test_single_time_basis_retry_becomes_pass_with_notice() -> None:
+    """청구 건수는 사고발생월 기준만 있어서 재해석해도 바꿀 수 없다 → PASS + 안내 문구."""
+    d = JudgeService(time_basis_retry).check(A09, claim_ir())
+
+    assert d.action == "PASS"
+    assert d.override == "SINGLE_TIME_BASIS"
+    assert d.error_types == ("TIME_BASIS_CONFUSION",)  # Judge가 원래 문제 삼은 것은 남긴다
+    assert d.applied_rules == (
+        "보험금 청구 건수는 사고발생월 기준으로만 집계할 수 있어 사고발생월 기준으로 조회했습니다.",
+    )
+
+
+def test_wrong_period_value_is_not_overridden() -> None:
+    """달이 틀린 해석도 Judge는 TIME_BASIS_CONFUSION으로 분류한다. 기간 값이 질문과 다르면
+    바꾸지 않는다 (이 확인이 없어서 오류 주입에서 틀린 답이 18번 나갔다)."""
+    d = JudgeService(time_basis_retry).check(A09, claim_ir(month="2018-10"))
+    assert d.action == "RETRY" and d.override is None
+
+
+def test_inherited_period_counts_as_matching() -> None:
+    """후속 질문에 기간이 없으면, 이전 턴의 기간을 그대로 이어받은 경우만 같다고 본다."""
+    question = "그럼 같은 조건으로 사고는 몇 건이야?"
+    ir = claim_ir(metrics=("accident_count",))
+    service = JudgeService(time_basis_retry)
+
+    assert service.check(question, ir, claim_ir()).action == "PASS"
+    assert service.check(question, ir, claim_ir(month="2018-10")).action == "RETRY"
+    assert service.check(question, ir, None).action == "RETRY"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "2018년 9월에 접수된 보험금 청구는 몇 건이야?",
+        "2018년 9월에 청구한 건은 몇 건이야?",
+        "2018년 9월 접수월 기준 청구 건수",
+        "작년 9월 보험금 청구는 몇 건이야?",  # 기간을 코드로 확인할 수 없다
+    ],
+)
+def test_stated_basis_or_unreadable_period_is_not_overridden(question: str) -> None:
+    d = JudgeService(time_basis_retry).check(question, claim_ir())
+    assert d.action == "RETRY" and d.override is None
+
+
+@pytest.mark.parametrize(
+    "ir",
+    [
+        # 지급조사 청구 건수는 사고발생월·지급월 둘 다 허용 → 재해석으로 바꿀 수 있다
+        claim_ir(metrics=("investigated_claim_count",)),
+        claim_ir(metrics=("claim_count", "investigated_claim_count")),
+        claim_ir("payment_month"),  # 허용되지 않은 기준이 들어간 틀린 IR
+    ],
+)
+def test_retry_is_kept_when_another_basis_is_possible_or_ir_is_wrong(ir: QueryIR) -> None:
+    d = JudgeService(time_basis_retry).check(A09, ir)
+    assert d.action == "RETRY" and d.override is None
+
+
+@pytest.mark.parametrize(
+    "error_types",
+    [["METRIC_CONFUSION"], ["TIME_BASIS_CONFUSION", "FILTER_MISSING"], ["EXTRA_CONDITION"]],
+)
+def test_retry_with_other_errors_is_kept(error_types: list[str]) -> None:
+    def judge(request: JudgeRequest) -> JudgeVerdict:
+        return verdict(verdict="RETRY", error_types=error_types, reason="다릅니다.")
+
+    d = JudgeService(judge).check(A09, claim_ir())
+    assert d.action == "RETRY" and d.override is None
+
+
+def test_clarify_and_failure_are_not_overridden() -> None:
+    clarify = verdict(verdict="CLARIFY", error_types=["TIME_BASIS_CONFUSION"],
+                      reason="어느 달 기준일까요?", clarify_options=["사고월", "접수월"])
+    for judge, action in ((lambda r: clarify, "CLARIFY"), (lambda r: None, "ABSTAIN")):
+        assert JudgeService(judge).check(A09, claim_ir()).action == action
+
+
+def test_demo_catalog_has_no_override_for_insurance_metrics() -> None:
+    """다른 카탈로그를 주면 그 카탈로그의 지표만 본다."""
+    from semantic_layer.service import load_catalog
+
+    service = JudgeService(time_basis_retry, catalog=load_catalog(BUNDLED_CATALOG))
+    assert service.check(A09, claim_ir()).action == "RETRY"
+
+
+def test_group_by_without_request_is_retried_even_if_judge_passes() -> None:
+    """질문이 나눠 달라고 하지 않았는데 group_by가 있으면 Judge가 PASS를 내도 RETRY다."""
+    ir = claim_ir(metrics=("accident_count",), group_by=("accident_month",))
+    d = JudgeService(passing).check("2018년 9월 사고는 몇 건이야?", ir)
+
+    assert d.action == "RETRY" and d.override == "GROUP_BY_WITHOUT_REQUEST"
+    assert d.failure_code == "JUDGE_EXTRA_CONDITION"
+    assert d.error_types == ("EXTRA_CONDITION",)
+    assert "group_by: accident_month" in d.message
+
+
+def test_group_by_check_keeps_judge_errors_and_runs_on_judge_failure() -> None:
+    ir = claim_ir(group_by=("accident_month",))
+
+    def judge(request: JudgeRequest) -> JudgeVerdict:
+        return verdict(verdict="RETRY", error_types=["METRIC_CONFUSION"], reason="지표가 다릅니다.")
+
+    d = JudgeService(judge).check(A09, ir)
+    assert d.failure_code == "JUDGE_METRIC_CONFUSION"
+    assert d.error_types == ("METRIC_CONFUSION", "EXTRA_CONDITION")
+    assert d.message.startswith("지표가 다릅니다. ")
+    assert JudgeService(lambda r: None).check(A09, ir).action == "RETRY"
+    # 기간 기준 RETRY도 PASS로 바뀌지 않는다 (group_by 검사가 먼저다)
+    assert JudgeService(time_basis_retry).check(A09, ir).action == "RETRY"
+
+
+@pytest.mark.parametrize(
+    ("question", "previous_ir", "context"),
+    [
+        ("2018년 9월 청구 건수를 사고월별로 보여줘", None, []),
+        ("2018년 9월 청구를 달마다 나눠서 보여줘", None, []),
+        # 이전 턴에서 이미 나눠 보던 것을 이어받음
+        ("그럼 피해자로는?", claim_ir(group_by=("accident_month",)), []),
+        # 재질문 전에 사용자가 한 말에 나눠 달라는 표현이 있음
+        ("2018년 9월", None, ["청구 건수를 월별로 보여줘"]),
+    ],
+)
+def test_requested_or_inherited_group_by_is_not_flagged(question, previous_ir, context) -> None:
+    ir = claim_ir(group_by=("accident_month",))
+    d = JudgeService(passing).check(question, ir, previous_ir, confirmed_context=context)
+    assert d.action == "PASS" and d.override is None
+
+
+def test_group_by_check_leaves_clarify_and_ungrouped_ir_alone() -> None:
+    clarify = verdict(verdict="CLARIFY", reason="?", clarify_options=["가", "나"])
+    grouped = claim_ir(group_by=("accident_month",))
+    assert JudgeService(lambda r: clarify).check(A09, grouped).action == "CLARIFY"
+    assert JudgeService(passing).check(A09, claim_ir()).action == "PASS"

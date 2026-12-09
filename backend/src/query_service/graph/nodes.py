@@ -328,8 +328,14 @@ def make_nodes(
             "action": d.action,
             "error_types": list(d.error_types),
         }
+        if d.override:
+            record["override"] = d.override  # Judge의 RETRY를 카탈로그 규칙으로 PASS로 바꿈 (#72)
         update: dict[str, Any] = {"judge": [*state.get("judge", []), record]}
         if d.action == "PASS":
+            if d.applied_rules:
+                # engine 노드가 interpret_rules를 답의 근거(applied_rules) 앞에 붙인다
+                update["interpret_rules"] = [*state.get("interpret_rules", []), *d.applied_rules]
+                update["applied_rules"] = [*state.get("applied_rules", []), *d.applied_rules]
             return update
         if d.action == "RETRY":
             update["failure"] = {
