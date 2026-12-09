@@ -6,31 +6,43 @@
 
 import json
 from datetime import datetime
+from html import escape
 
+import altair as alt
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 from client import API_URL, QUESTION_MAX_LEN, ask, new_session_id
 from mock_data import example_questions, is_valid_target
 from reason_codes import reason_label
 from semantic import engine_rules
-from views import link_rows, result_views, timeline_events, timeline_legend
-from workbench import render_history, render_pipeline, render_query_basis, render_request_bar
-from ui_extras import (clear_report, init_report_state, render_add_to_report,
-                       render_next_questions, render_report_panel)
+from theme import CSS, chip, kv_table, note_block, section
+from ui_extras import (
+    clear_report,
+    init_report_state,
+    render_add_to_report,
+    render_next_questions,
+    render_report_panel,
+)
+from views import (
+    card_question,
+    chart_spec,
+    fmt_value,
+    link_rows,
+    result_views,
+    table_notes,
+    timeline_events,
+    timeline_legend,
+)
+from workbench import render_header, render_history, render_pipeline, render_query_basis
 
 st.set_page_config(page_title="보험 조사 지원", page_icon="🔎", layout="wide")
+st.markdown(CSS, unsafe_allow_html=True)  # 업무 시스템 스타일 (theme.py)
 
 # 시연용 요청 대상자 (모의DB에 있는 숫자 가명 차주번호 join_sn). README "시연용 요청 대상자" 참고.
 DEMO_TARGET = "9000101"
 
-STATUS_STYLE = {
-    "ANSWER": ("답변", "green"),
-    "CLARIFY": ("재질문", "orange"),
-    "BLOCK": ("차단", "red"),
-    "ABSTAIN": ("보류", "gray"),
-    "ERROR": ("오류", "red"),
-}
 EMPTY_REASON = {
     "NO_DATA_IN_RANGE": "조회 기간이 데이터 범위 밖이라 결과가 없습니다. '없음'으로 해석하면 안 됩니다.",
     "NO_MATCH": "조건에 맞는 데이터가 없습니다.",
@@ -107,11 +119,6 @@ with st.sidebar:
 
 
 # ---------------- 화면 그리기 ----------------
-def status_badge(status: str) -> str:
-    label, color = STATUS_STYLE[status]
-    return f":{color}-background[**{label}** {status}]"
-
-
 def unique_columns(columns: list) -> list:
     """백엔드가 같은 이름의 컬럼을 보내도 표가 깨지지 않게 '이름 (2)'처럼 바꾼다.
 
@@ -144,26 +151,76 @@ def fix_mixed_columns(df: pd.DataFrame) -> pd.DataFrame:
         if df[col].dtype == object:
             kinds = {type(v) for v in df[col] if v is not None}
             if len(kinds) > 1:
-                df[col] = df[col].map(lambda v: "" if v is None else str(v))
+                df[col] = df[col].map(lambda v: None if v is None else str(v))  # 빈 값은 표에서 "-"로
     return df
 
 
-def render_table(table: dict | None):
+def _right_text_column():
+    """빈 값이 있는 숫자 열용. 오른쪽 정렬은 Streamlit 1.5x 후반부터 지원해서, 없으면 기본 정렬로."""
+    try:
+        return st.column_config.TextColumn(alignment="right")
+    except TypeError:
+        return st.column_config.TextColumn()
+
+
+def table_frame(table: dict) -> tuple[pd.DataFrame, dict]:
+    """표시용 DataFrame과 열 설정.
+
+    - 빈 값(NULL)이 없는 숫자 열: 숫자 그대로 두고 천 단위 쉼표 (숫자 정렬 유지)
+    - 빈 값이 있는 열: fmt_value로 글자로 바꿔 빈 칸을 "-"로 (Streamlit은 숫자 열의 빈 값을 "None"으로 그려서)
+    """
+    df = pd.DataFrame(table["rows"], columns=unique_columns(table["columns"]))
+    df = fix_mixed_columns(df)
+    config = {}
+    for c in df.columns:
+        numeric = pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c])
+        if df[c].isna().any():
+            df[c] = df[c].map(fmt_value)
+            if numeric:
+                config[c] = _right_text_column()
+        elif numeric:
+            config[c] = st.column_config.NumberColumn(format="localized")
+    return df, config
+
+
+def render_chart(df: pd.DataFrame, spec: dict):
+    """표 옆 작은 차트. 빈 값은 점을 찍지 않고 비워 둔다 (0으로 채우지 않음)."""
+    x, y = df.columns[spec["x"]], df.columns[spec["y"]]
+    data = pd.DataFrame({"x": df[x].astype(str), "y": pd.to_numeric(df[y], errors="coerce")})
+    if spec["kind"] == "line":
+        chart = alt.Chart(data).mark_line(point=alt.OverlayMarkDef(color="#0b3a7e"), color="#0b3a7e").encode(
+            x=alt.X("x:N", title=None, sort=None), y=alt.Y("y:Q", title=None))
+    else:
+        chart = alt.Chart(data).mark_bar(color="#0b3a7e").encode(
+            y=alt.Y("x:N", title=None, sort=None), x=alt.X("y:Q", title=None))
+    st.markdown(section(f"{y} {'월별 추이' if spec['kind'] == 'line' else '분포'}"), unsafe_allow_html=True)
+    chart = chart.properties(height=180)
+    try:  # Streamlit 1.51+ : width, 1.50 : use_container_width (requirements는 1.50 이상)
+        st.altair_chart(chart, width="stretch")
+    except TypeError:
+        st.altair_chart(chart, use_container_width=True)
+
+
+def render_table(table: dict | None, resp: dict | None = None):
+    """조회 결과 표 + (맞을 때만) 옆에 작은 차트 + 표 아래 Note."""
     if not table or not table.get("rows"):
         return
     try:
-        df = pd.DataFrame(table["rows"], columns=unique_columns(table["columns"]))
-        df = fix_mixed_columns(df)
+        df, config = table_frame(table)
+        raw = fix_mixed_columns(pd.DataFrame(table["rows"], columns=unique_columns(table["columns"])))
     except Exception as e:  # 예상 못 한 표 형식이어도 대화 전체가 멈추지 않게
         st.warning(f"결과 표를 그리지 못했습니다: {e}")
         return
-    # 금액·건수 같은 숫자 열은 천 단위 쉼표 (오른쪽 정렬은 기본). "YYYYMM" 같은 글자 열은 그대로
-    number_cols = {
-        c: st.column_config.NumberColumn(format="localized")
-        for c in df.columns
-        if pd.api.types.is_numeric_dtype(df[c]) and not pd.api.types.is_bool_dtype(df[c])
-    }
-    st.dataframe(df, hide_index=True, width="stretch", column_config=number_cols)
+    spec = chart_spec(table)
+    left, right = st.columns([3, 2], gap="medium") if spec else (st.container(), None)
+    with left:
+        st.markdown(section("조회 결과"), unsafe_allow_html=True)
+        st.dataframe(df, hide_index=True, width="stretch", column_config=config)
+    if right is not None:
+        with right:
+            render_chart(raw, spec)
+    if resp is not None:
+        st.markdown(note_block(table_notes(resp, engine_rules(resp))), unsafe_allow_html=True)
 
 
 def render_timeline(table: dict):
@@ -192,12 +249,12 @@ def render_results(resp: dict):
     if not views:
         return
     if len(views) == 1:
-        render_table(resp["table"])
+        render_table(resp["table"], resp)
         return
     for tab, name in zip(st.tabs(views), views):
         with tab:
             if name == "표":
-                render_table(resp["table"])
+                render_table(resp["table"], resp)
             elif name == "타임라인":
                 render_timeline(resp["table"])
             else:
@@ -206,7 +263,6 @@ def render_results(resp: dict):
 
 def render_assistant(idx: int, resp: dict, is_last: bool):
     status = resp["status"]
-    st.markdown(status_badge(status))
 
     reason = reason_label(resp.get("reason_code"))
     if status == "BLOCK":
@@ -231,53 +287,79 @@ def render_assistant(idx: int, resp: dict, is_last: bool):
             if col.button(opt, key=f"opt_{idx}_{j}"):
                 st.session_state.pending = opt
 
-    if resp["evidence"]["applied_rules"] and st.session_state.selected != idx:
-        if st.button("근거 보기", key=f"ev_{idx}"):
-            st.session_state.selected = idx
-            st.rerun()
+
+VALIDATION_MARK = {"통과": "✓", "해당 없음": "–", "꺼짐": "–", "잘림: 앞부분만 표시": "ℹ"}
 
 
-def render_evidence(resp: dict):
+def render_evidence(resp: dict, qno: str, question: str):
+    """근거 검증 패널: 선택된 질의 → 처리 파이프라인 → 해석 조건·규칙 → 조회 범위·검증 → SQL·Query IR."""
     ev = resp["evidence"]
-    st.markdown(status_badge(resp["status"]))
+    st.markdown(f'<div class="selbox"><div class="s">선택된 질의 <b>{escape(qno)}</b></div>'
+                f'<div class="qtitle" style="margin:4px 0 6px">{escape(question)}</div>{chip(resp["status"])}</div>',
+                unsafe_allow_html=True)
     render_pipeline(resp)
     render_query_basis(resp)
 
-    rules = engine_rules(resp)  # 해석 규칙에서 보여준 시맨틱 규칙 id는 중복 표시하지 않음
-    if rules:
-        st.markdown("**적용한 기준**")
-        for rule in rules:
-            st.markdown(f"- {rule}")
-    if ev["scope"]:
-        st.markdown("**조회 범위**")
-        for k, v in ev["scope"].items():
-            st.markdown(f"- {k}: {v}")
+    rows = list((ev["scope"] or {}).items())
     if ev["row_count"] is not None:
-        st.metric("반환 행 수", ev["row_count"])
+        rows.append(("반환 행 수", f"{ev['row_count']:,}행" + (" (앞부분만 반환)" if ev.get("truncated") else "")))
+    for v in ev["validation"] or []:
+        rows.append((v["check"], f"{VALIDATION_MARK.get(v['result'], '⚠')} {v['result']}"))
+    if resp.get("reason_code"):
+        rows.append(("사유", reason_label(resp["reason_code"])))
+    if resp.get("request_id"):
+        rows.append(("요청 ID", resp["request_id"]))
+    if rows:
+        st.markdown(section("조회 범위 및 검증") + kv_table(rows), unsafe_allow_html=True)
     if ev.get("truncated"):
         st.caption("행 수 상한에 도달해 결과의 앞부분만 표시했습니다.")
     if ev["empty_reason"]:
         st.warning(EMPTY_REASON.get(ev["empty_reason"], ev["empty_reason"]))
-    if ev["validation"]:
-        st.markdown("**검증 결과**")
-        for v in ev["validation"]:
-            icon = {"통과": "✅", "해당 없음": "➖", "꺼짐": "➖", "잘림: 앞부분만 표시": "ℹ️"}.get(v["result"], "⚠️")
-            st.markdown(f"{icon} {v['check']} — {v['result']}")
-    if resp.get("reason_code"):
-        st.caption(f"사유: {reason_label(resp['reason_code'])}")
-    if resp.get("request_id"):
-        st.caption(f"요청 ID: `{resp['request_id']}`")
-    if ev["sql"]:
-        with st.expander("실행한 SQL"):
-            st.code(ev["sql"], language="sql")
-    if ev["query_ir"]:
-        with st.expander("Query IR"):
-            st.code(json.dumps(ev["query_ir"], ensure_ascii=False, indent=2), language="json")
+    rules = engine_rules(resp)  # 해석 규칙에서 보여준 시맨틱 규칙 id는 중복 표시하지 않음
+    if rules:
+        st.markdown(section("적용한 기준"), unsafe_allow_html=True)
+        st.markdown("\n".join(f"- {rule}" for rule in rules))
+    if ev["sql"] or ev["query_ir"]:
+        tab_sql, tab_ir = st.tabs(["SQL", "Query IR"])
+        with tab_sql:
+            st.code(ev["sql"] or "-", language="sql")
+        with tab_ir:
+            st.code(json.dumps(ev["query_ir"], ensure_ascii=False, indent=2) if ev["query_ir"] else "-",
+                    language="json")
 
 
 # ---------------- 본문 ----------------
-top_bar = st.container()  # 요청 건 바: 질문 처리 후 채움
-chat_col, ev_col = st.columns([3, 2], gap="large")
+LEDGER_END = "ledger-end"  # 질의 카드 목록 끝 표시. 새 답변이 오면 여기까지 스크롤한다
+
+# 카드 목록은 높이가 정해진 상자 안에서 스크롤된다. 채팅 말풍선과 달리 카드는 Streamlit이 자동으로
+# 내려 주지 않아서, 새 답변이 생긴 실행에서만 상자를 맨 아래로 내린다 (근거 보기 등 다른 버튼에선 그대로).
+_SCROLL_TO_END = f"""<script>
+const end = window.parent.document.getElementById("{LEDGER_END}");
+let box = end && end.parentElement;
+while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) {{
+  box = box.parentElement;
+}}
+if (box) box.scrollTop = box.scrollHeight;
+</script>"""
+
+
+def scroll_ledger_if_new(count: int) -> None:
+    """응답 수가 지난 실행보다 늘었을 때만 카드 목록을 맨 아래로 내린다."""
+    if count > st.session_state.get("_ledger_seen", 0):
+        components.html(f"<!-- {count} -->{_SCROLL_TO_END}", height=0)
+    st.session_state._ledger_seen = count
+
+
+def qa_pairs() -> list[tuple[int, str | None, dict]]:
+    """[(응답 메시지 번호, 질문, 응답 메시지), ...] 질의 카드 하나가 한 쌍."""
+    out, q = [], None
+    for i, m in enumerate(st.session_state.messages):
+        if m["role"] == "user":
+            q = m["text"]
+        else:
+            out.append((i, q, m))
+    return out
+
 
 example_target = st.session_state.target.strip() if target_ok else DEMO_TARGET
 question = st.chat_input(f"질문을 입력하세요 (예: {example_target} 최근 사고 몇 건이야?)", disabled=not target_ok,
@@ -287,38 +369,54 @@ if st.session_state.pending:
 if question:
     send(question)
 
-with top_bar:
-    render_request_bar(st.session_state.target, st.session_state.messages,
-                       len(st.session_state.get("report_items", [])), is_mock=not API_URL)
-
+n_report = len(st.session_state.get("report_items", []))
+render_header(st.session_state.target, st.session_state.session_id, st.session_state.messages, n_report,
+              is_mock=not API_URL)
+pairs = qa_pairs()
+chat_col, ev_col = st.columns([3, 2], gap="large")
 
 with chat_col:
-    box = st.container(height=620)  # 대화는 이 안에서 스크롤, 근거 패널은 그대로 보이게
-    msgs = st.session_state.messages
-    if not msgs:
+    st.markdown(section("질의 및 조회 원장"), unsafe_allow_html=True)
+    box = st.container(height=760, border=False)  # 카드는 이 안에서 스크롤, 근거 패널은 그대로 보이게
+    if not pairs:
         box.write("왼쪽에서 예시 질문을 누르거나 아래 입력창에 질문하세요.")
-    for i, m in enumerate(msgs):
-        with box.chat_message(m["role"]):
-            if m["role"] == "user":
-                st.write(m["text"])
-            else:
-                is_last = i == len(msgs) - 1
-                render_assistant(i, m["resp"], is_last=is_last)
-                asked = asked_until(i)
-                render_add_to_report(asked, m["resp"], st.session_state.target, key=str(i))
-                if is_last:
-                    render_next_questions(asked, m["resp"], st.session_state.target,
-                                          on_pick=pick_question, key=str(i), disabled=not target_ok)
+    for n, (i, q, m) in enumerate(pairs, start=1):
+        resp = m["resp"]
+        is_last = n == len(pairs)
+        with box.container(border=True):
+            head, btns = st.columns([11, 9], vertical_alignment="center")
+            title = card_question(q, resp["status"])
+            masked = " masked" if resp["status"] == "BLOCK" else ""
+            head.markdown(f'<div class="qhead"><span class="qid">Q-{n:02d}</span>{chip(resp["status"])}'
+                          f'<span class="qtitle{masked}">{escape(title)}</span></div>', unsafe_allow_html=True)
+            with btns:
+                b1, b2 = st.columns(2)
+                if st.session_state.selected == i:
+                    b1.button("근거 검수중", key=f"ev_{i}", type="primary", width="stretch")
+                elif b1.button("근거 보기", key=f"ev_{i}", width="stretch"):
+                    st.session_state.selected = i
+                    st.rerun()
+                with b2:
+                    render_add_to_report(asked_until(i), resp, st.session_state.target, key=str(i))
+            render_assistant(i, resp, is_last=is_last)
+            if is_last:
+                render_next_questions(asked_until(i), resp, st.session_state.target,
+                                      on_pick=pick_question, key=str(i), disabled=not target_ok)
+            st.markdown(f'<div class="qfoot"><span>시각 {escape(m.get("at", ""))}</span>'
+                        f'<span>요청 ID {escape(resp.get("request_id") or "-")}</span></div>', unsafe_allow_html=True)
+    box.markdown(f'<div id="{LEDGER_END}"></div>', unsafe_allow_html=True)
+    scroll_ledger_if_new(len(pairs))
 
 with ev_col:
-    n_report = len(st.session_state.get("report_items", []))
-    tab_ev, tab_report, tab_log = st.tabs(["근거", f"회신 보고서 ({n_report})", "조회 이력"])
+    tab_ev, tab_report, tab_log = st.tabs(["근거 검증", f"회신 초안 ({n_report})", "조회 이력"])
     with tab_ev:
         sel = st.session_state.selected
         if sel is None:
-            st.caption("답변을 받으면 여기에 처리 과정, 해석 결과, 적용 기준, 조회 범위, 검증 결과가 표시됩니다.")
+            st.caption("질의 카드에서 '근거 보기'를 누르면 처리 과정, 해석 조건, 조회 범위, 검증 결과가 표시됩니다.")
         else:
-            render_evidence(st.session_state.messages[sel]["resp"])
+            no, text = next(((f"Q-{n:02d}", card_question(q, m["resp"]["status"]))
+                             for n, (i, q, m) in enumerate(pairs, 1) if i == sel), ("", ""))
+            render_evidence(st.session_state.messages[sel]["resp"], no, text)
     with tab_report:
         render_report_panel(st.session_state.target, st.session_state.session_id)
     with tab_log:

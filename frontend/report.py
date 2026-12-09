@@ -61,6 +61,8 @@ def _esc(v) -> str:
 
 
 def _fmt(v) -> str:
+    if v is None:
+        return "-"  # 값이 없는 칸(NULL). 화면 결과 표와 같이 0과 구분한다
     if isinstance(v, bool):
         return str(v)
     if isinstance(v, int):
