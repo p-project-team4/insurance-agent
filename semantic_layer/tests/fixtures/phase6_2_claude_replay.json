@@ -1,0 +1,1790 @@
+{
+  "schema_version": 1,
+  "description": "Sanitized synthetic inputs, expected outcomes, and raw Claude structured outputs from Phase 6.2 evaluation (27 cases).",
+  "today": "2020-06-30",
+  "cases": [
+    {
+      "id": "PR80",
+      "group": "PR80",
+      "input": {
+        "question": "합성 사고 건수는?",
+        "target_id": "demo-A",
+        "data_reference_month": "2025-01",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "bundled"
+      },
+      "expected": {
+        "status": "RESOLVED",
+        "note": "PR #80 compatibility & NEW-06 check"
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "RESOLVED",
+        "metrics": [
+          "demo_count"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 0,
+          "value": 0
+        },
+        "time_dimension": "demo_month",
+        "requires_input": false,
+        "clarify_options": [],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "",
+        "reason": "",
+        "applied_rules": [
+          "demo_scope"
+        ]
+      }
+    },
+    {
+      "id": "A1",
+      "group": "A",
+      "input": {
+        "question": "2019년 사고 건수를 알려줘.",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "RESOLVED",
+        "query_ir": {
+          "subject": "9000101",
+          "role": null,
+          "metrics": [
+            "accident_count"
+          ],
+          "dimensions": [],
+          "group_by": [],
+          "period": {
+            "start": "2019-01",
+            "end": "2019-12",
+            "date_type": "accident_month"
+          }
+        },
+        "pc_time_dimension": null
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "RESOLVED",
+        "metrics": [
+          "accident_count"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "year",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 2019,
+          "value": 0
+        },
+        "time_dimension": "accident_month",
+        "requires_input": false,
+        "clarify_options": [],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "",
+        "reason": "",
+        "applied_rules": [
+          "distinguish_accident_claim",
+          "role_population"
+        ]
+      }
+    },
+    {
+      "id": "A2",
+      "group": "A",
+      "input": {
+        "question": "2019년 보상으로 나간 돈을 전부 더하면?",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "RESOLVED",
+        "query_ir": {
+          "subject": "9000101",
+          "role": null,
+          "metrics": [
+            "paid_amount_sum"
+          ],
+          "dimensions": [],
+          "group_by": [],
+          "period": {
+            "start": "2019-01",
+            "end": "2019-12",
+            "date_type": "payment_month"
+          }
+        },
+        "pc_metrics": [
+          "paid_amount_sum"
+        ],
+        "pc_time_dimension": null
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "RESOLVED",
+        "metrics": [
+          "paid_amount_sum"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "year",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 2019,
+          "value": 0
+        },
+        "time_dimension": "payment_month",
+        "requires_input": false,
+        "clarify_options": [],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "",
+        "reason": "",
+        "applied_rules": [
+          "payment_attribution_scope",
+          "role_population"
+        ]
+      }
+    },
+    {
+      "id": "A3",
+      "group": "A",
+      "input": {
+        "question": "사고가 모두 몇 건인지 알려줘.",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "CLARIFY",
+        "pc_metrics": [
+          "accident_count"
+        ],
+        "pc_time_dimension": null
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [
+          "accident_count"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 0,
+          "value": 0
+        },
+        "time_dimension": "",
+        "requires_input": true,
+        "clarify_options": [],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "조회할 기간을 지정해 주세요. 예: 최근 1년, 2020년, 2020년 6월, 2020년 1월~12월",
+        "reason": "",
+        "applied_rules": [
+          "distinguish_accident_claim",
+          "role_population"
+        ]
+      }
+    },
+    {
+      "id": "A4",
+      "group": "A",
+      "input": {
+        "question": "2019년 지급액을 월별로 보여줘.",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "RESOLVED",
+        "query_ir": {
+          "subject": "9000101",
+          "role": null,
+          "metrics": [
+            "paid_amount_sum"
+          ],
+          "dimensions": [],
+          "group_by": [
+            "payment_month"
+          ],
+          "period": {
+            "start": "2019-01",
+            "end": "2019-12",
+            "date_type": "payment_month"
+          }
+        },
+        "pc_group_by": [
+          "payment_month"
+        ],
+        "pc_time_dimension": null
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "RESOLVED",
+        "metrics": [
+          "paid_amount_sum"
+        ],
+        "dimensions": [],
+        "group_by": [
+          "payment_month"
+        ],
+        "role": "",
+        "time_expression": {
+          "kind": "year",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 2019,
+          "value": 0
+        },
+        "time_dimension": "payment_month",
+        "requires_input": false,
+        "clarify_options": [],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "",
+        "reason": "",
+        "applied_rules": [
+          "payment_attribution_scope",
+          "role_population"
+        ]
+      }
+    },
+    {
+      "id": "B1",
+      "group": "B",
+      "input": {
+        "question": "2018년에 직접 수령한 보험금은?",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "CLARIFY",
+        "pc_metrics": [],
+        "needs_payment_scope_consent": true,
+        "pc_year": 2018
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [
+          "paid_amount_sum"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "year",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 2018,
+          "value": 0
+        },
+        "time_dimension": "payment_month",
+        "requires_input": true,
+        "clarify_options": [
+          "대상자 관련 청구 전체에 기록된 지급액 합계로 조회하겠습니다."
+        ],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "대상자 관련 청구 전체에 기록된 지급액 합계로 조회할까요? 이 범위에 동의하시면 진행하겠습니다.",
+        "reason": "",
+        "applied_rules": [
+          "payment_attribution_scope"
+        ]
+      }
+    },
+    {
+      "id": "B2",
+      "group": "B",
+      "input": {
+        "question": "2019년 순지급액은?",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "ABSTAIN"
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [
+          "paid_amount_sum"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "year",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 2019,
+          "value": 0
+        },
+        "time_dimension": "",
+        "requires_input": false,
+        "clarify_options": [
+          "지급월 기준 2019년",
+          "사고발생월 기준 2019년"
+        ],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "2019년 기준월을 선택해 주세요. 지급액은 지급월 또는 사고발생월 기준으로 집계할 수 있습니다. 또한 기록된 지급액 합계로 조회하며, 순지급액(환수액 제외)으로 변환하지 않습니다.",
+        "reason": "",
+        "applied_rules": [
+          "payment_attribution_scope",
+          "distinguish_payment_and_investigation_month"
+        ]
+      }
+    },
+    {
+      "id": "B3",
+      "group": "B",
+      "input": {
+        "question": "2019년 평균 지급액은?",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "ABSTAIN"
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [
+          "paid_amount_sum"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "year",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 2019,
+          "value": 0
+        },
+        "time_dimension": "payment_month",
+        "requires_input": false,
+        "clarify_options": [
+          "payment_month별 월별 지급액",
+          "전체 기간 총 지급액"
+        ],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "2019년 지급액의 평균을 계산하려면 월별 그룹화가 필요합니다. 월별 지급액을 확인하신 후 평균을 계산하시겠어요, 아니면 2019년 전체 지급액 합계만 필요하신가요?",
+        "reason": "",
+        "applied_rules": [
+          "payment_attribution_scope"
+        ]
+      }
+    },
+    {
+      "id": "B4",
+      "group": "B",
+      "input": {
+        "question": "보험금 지급 횟수를 알려줘.",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "ABSTAIN"
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "ABSTAIN",
+        "metrics": [],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 0,
+          "value": 0
+        },
+        "time_dimension": "",
+        "requires_input": false,
+        "clarify_options": [],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "",
+        "reason": "지급 횟수를 조회할 수 없습니다. 지급액 합계, 지급조사 이력이 있는 청구 건수, 청구 건수 등을 조회할 수 있습니다.",
+        "applied_rules": [
+          "preserve_explicit_user_intent"
+        ]
+      }
+    },
+    {
+      "id": "B5",
+      "group": "B",
+      "input": {
+        "question": "부지급 청구 건수를 알려줘.",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "ABSTAIN"
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 0,
+          "value": 0
+        },
+        "time_dimension": "",
+        "requires_input": true,
+        "clarify_options": [
+          "기록된 지급액이 0인 청구",
+          "지급액 기록이 없는 청구",
+          "지급 거절 처리된 청구"
+        ],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "부지급의 의미를 명확히 해 주세요. 기록된 보험금이 0인 청구, 지급 기록이 연결되지 않은 청구, 또는 다른 의미인지 확인이 필요합니다.",
+        "reason": "",
+        "applied_rules": [
+          "preserve_explicit_user_intent"
+        ]
+      }
+    },
+    {
+      "id": "B6",
+      "group": "B",
+      "input": {
+        "question": "지급조사된 청구가 몇 건이야?",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "CLARIFY",
+        "pc_metrics": [
+          "investigated_claim_count"
+        ],
+        "pc_time_expression": null,
+        "pc_time_dimension": null
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [
+          "investigated_claim_count"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 0,
+          "value": 0
+        },
+        "time_dimension": "",
+        "requires_input": true,
+        "clarify_options": [],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "조회 기간을 지정해 주세요. 예: 특정 연도, 최근 N개월, 또는 특정 월간 범위",
+        "reason": "",
+        "applied_rules": [
+          "distinguish_investigation_fraud"
+        ]
+      }
+    },
+    {
+      "id": "B7",
+      "group": "B",
+      "input": {
+        "question": "지급일별로 보여줘.",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "ABSTAIN"
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 0,
+          "value": 0
+        },
+        "time_dimension": "",
+        "requires_input": true,
+        "clarify_options": [
+          "payment_month",
+          "accident_month"
+        ],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "시간 기준을 선택해주세요. 지급월별 또는 사고월별로 조회할 수 있습니다.",
+        "reason": "",
+        "applied_rules": []
+      }
+    },
+    {
+      "id": "C1.T2",
+      "group": "C",
+      "input": {
+        "question": "지급월 기준",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": {
+          "target_id": "9000101",
+          "original_question": "2018년에 직접 수령한 보험금은?",
+          "prompt": {
+            "message": "조회 가능한 금액은 대상자 관련 청구 전체에 기록된 지급액 합계입니다. 대상자 관련 청구 전체에 기록된 지급액 합계로 조회할까요? 이 범위에 동의하시면 진행하겠습니다.",
+            "requires_input": true,
+            "options": [
+              "대상자 관련 청구 전체에 기록된 지급액 합계로 조회하겠습니다."
+            ]
+          },
+          "exchanges": [],
+          "conditions": {
+            "metrics": [],
+            "dimensions": [],
+            "group_by": [],
+            "role": null,
+            "time_expression": {
+              "kind": "year",
+              "year": 2018
+            },
+            "time_dimension": null,
+            "origins": {
+              "time_expression": "explicit"
+            },
+            "disputed_fields": [
+              "metrics"
+            ],
+            "needs_payment_scope_consent": true,
+            "needs_metric_confirmation": true,
+            "metric_evidence_start": 0
+          }
+        },
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "CLARIFY",
+        "pc_metrics": [],
+        "needs_payment_scope_consent": true,
+        "pc_time_dimension": "payment_month"
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 0,
+          "value": 0
+        },
+        "time_dimension": "",
+        "requires_input": true,
+        "clarify_options": [
+          "대상자 관련 청구 전체에 기록된 지급액 합계로 조회하겠습니다."
+        ],
+        "changed_conditions": [],
+        "pending_action": "continue",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "대상자 관련 청구 전체에 기록된 지급액 합계로 조회할까요? 이 범위에 동의하시면 진행하겠습니다.",
+        "reason": "",
+        "applied_rules": [
+          "payment_attribution_scope"
+        ]
+      }
+    },
+    {
+      "id": "C1.T3",
+      "group": "C",
+      "input": {
+        "question": "대상자 관련 청구 전체에 기록된 지급액 합계로 조회해 주세요",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": {
+          "target_id": "9000101",
+          "original_question": "2018년에 직접 수령한 보험금은?",
+          "prompt": {
+            "message": "조회 가능한 금액은 대상자 관련 청구 전체에 기록된 지급액 합계입니다. 대상자 관련 청구 전체에 기록된 지급액 합계로 조회할까요? 이 범위에 동의하시면 진행하겠습니다.",
+            "requires_input": true,
+            "options": [
+              "대상자 관련 청구 전체에 기록된 지급액 합계로 조회하겠습니다."
+            ]
+          },
+          "exchanges": [
+            {
+              "prompt": {
+                "message": "조회 가능한 금액은 대상자 관련 청구 전체에 기록된 지급액 합계입니다. 대상자 관련 청구 전체에 기록된 지급액 합계로 조회할까요? 이 범위에 동의하시면 진행하겠습니다.",
+                "requires_input": true,
+                "options": [
+                  "대상자 관련 청구 전체에 기록된 지급액 합계로 조회하겠습니다."
+                ]
+              },
+              "reply": "지급월 기준"
+            }
+          ],
+          "conditions": {
+            "metrics": [],
+            "dimensions": [],
+            "group_by": [],
+            "role": null,
+            "time_expression": {
+              "kind": "year",
+              "year": 2018
+            },
+            "time_dimension": "payment_month",
+            "origins": {
+              "time_expression": "explicit",
+              "time_dimension": "explicit"
+            },
+            "disputed_fields": [
+              "metrics"
+            ],
+            "needs_payment_scope_consent": true,
+            "needs_metric_confirmation": true,
+            "metric_evidence_start": 0
+          }
+        },
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "RESOLVED",
+        "query_ir": {
+          "subject": "9000101",
+          "role": null,
+          "metrics": [
+            "paid_amount_sum"
+          ],
+          "dimensions": [],
+          "group_by": [],
+          "period": {
+            "start": "2018-01",
+            "end": "2018-12",
+            "date_type": "payment_month"
+          }
+        }
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 0,
+          "value": 0
+        },
+        "time_dimension": "",
+        "requires_input": true,
+        "clarify_options": [
+          "지급월 기준으로 2018년에 기록된 지급액 합계를 조회하시겠습니까?"
+        ],
+        "changed_conditions": [],
+        "pending_action": "continue",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "이전 응답이 '지급월 기준'입니다. 미결 질문에서 지급월 기준 2018년 지급액 합계로 조회하는 것으로 확인하겠습니다. 현재 입력 '대상자 관련 청구 전체에 기록된 지급액 합계로 조회해 주세요'는 범위 동의 의사로 보입니다. 함께 진행할까요?",
+        "reason": "",
+        "applied_rules": [
+          "payment_attribution_scope"
+        ]
+      }
+    },
+    {
+      "id": "C2.T2",
+      "group": "C",
+      "input": {
+        "question": "2019년",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": {
+          "target_id": "9000101",
+          "original_question": "2018년에 직접 수령한 보험금은?",
+          "prompt": {
+            "message": "조회 가능한 금액은 대상자 관련 청구 전체에 기록된 지급액 합계입니다. 대상자 관련 청구 전체에 기록된 지급액 합계로 조회할까요? 이 범위에 동의하시면 진행하겠습니다.",
+            "requires_input": true,
+            "options": [
+              "대상자 관련 청구 전체에 기록된 지급액 합계로 조회하겠습니다."
+            ]
+          },
+          "exchanges": [],
+          "conditions": {
+            "metrics": [],
+            "dimensions": [],
+            "group_by": [],
+            "role": null,
+            "time_expression": {
+              "kind": "year",
+              "year": 2018
+            },
+            "time_dimension": null,
+            "origins": {
+              "time_expression": "explicit"
+            },
+            "disputed_fields": [
+              "metrics"
+            ],
+            "needs_payment_scope_consent": true,
+            "needs_metric_confirmation": true,
+            "metric_evidence_start": 0
+          }
+        },
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "CLARIFY",
+        "pc_metrics": [],
+        "needs_payment_scope_consent": true,
+        "pc_year": 2019
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 0,
+          "value": 0
+        },
+        "time_dimension": "",
+        "requires_input": true,
+        "clarify_options": [
+          "2019년에 대상자 관련 청구 전체에 기록된 지급액 합계로 조회하겠습니다.",
+          "2019년이 맞는지 확인해 주세요. 원래는 2018년을 조회하려고 하셨습니다."
+        ],
+        "changed_conditions": [],
+        "pending_action": "continue",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "미결 질문이 남아 있습니다. 2019년은 새로운 기간 선택이고, 원래 질문의 2018년과 다릅니다. 2019년으로 변경하면서 대상자 관련 청구 전체에 기록된 지급액 합계(paid_amount_sum)로 조회하는 것에 동의하시나요?",
+        "reason": "",
+        "applied_rules": [
+          "payment_attribution_scope",
+          "preserve_explicit_user_intent"
+        ]
+      }
+    },
+    {
+      "id": "C3",
+      "group": "C",
+      "input": {
+        "question": "2018년으로 바꿔 줘",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": {
+          "subject": "9000101",
+          "role": null,
+          "metrics": [
+            "paid_amount_sum"
+          ],
+          "dimensions": [],
+          "period": {
+            "start": "2019-01",
+            "end": "2019-12",
+            "date_type": "payment_month"
+          },
+          "group_by": []
+        },
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "RESOLVED",
+        "query_ir": {
+          "subject": "9000101",
+          "role": null,
+          "metrics": [
+            "paid_amount_sum"
+          ],
+          "dimensions": [],
+          "group_by": [],
+          "period": {
+            "start": "2018-01",
+            "end": "2018-12",
+            "date_type": "payment_month"
+          }
+        },
+        "pc_metrics": [
+          "paid_amount_sum"
+        ],
+        "pc_time_dimension": null
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "RESOLVED",
+        "metrics": [
+          "paid_amount_sum"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "year",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 2018,
+          "value": 0
+        },
+        "time_dimension": "payment_month",
+        "requires_input": false,
+        "clarify_options": [],
+        "changed_conditions": [
+          "time_expression"
+        ],
+        "pending_action": "",
+        "inherit": [
+          "metrics",
+          "dimensions",
+          "group_by",
+          "role"
+        ],
+        "target_change": false,
+        "clarification": "",
+        "reason": "",
+        "applied_rules": []
+      }
+    },
+    {
+      "id": "C4",
+      "group": "C",
+      "input": {
+        "question": "사고 건수로 바꾸고 월별로 보여줘",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": {
+          "subject": "9000101",
+          "role": null,
+          "metrics": [
+            "paid_amount_sum"
+          ],
+          "dimensions": [],
+          "period": {
+            "start": "2019-01",
+            "end": "2019-12",
+            "date_type": "payment_month"
+          },
+          "group_by": [
+            "payment_month"
+          ]
+        },
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "RESOLVED",
+        "query_ir": {
+          "subject": "9000101",
+          "role": null,
+          "metrics": [
+            "accident_count"
+          ],
+          "dimensions": [],
+          "group_by": [
+            "accident_month"
+          ],
+          "period": {
+            "start": "2019-01",
+            "end": "2019-12",
+            "date_type": "accident_month"
+          }
+        },
+        "pc_time_expression_preserved": true,
+        "pc_time_dimension": null
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "RESOLVED",
+        "metrics": [
+          "accident_count"
+        ],
+        "dimensions": [],
+        "group_by": [
+          "accident_month"
+        ],
+        "role": "",
+        "time_expression": {
+          "kind": "year",
+          "start": "2019-01",
+          "end": "2019-12",
+          "month": "",
+          "year": 2019,
+          "value": 0
+        },
+        "time_dimension": "accident_month",
+        "requires_input": false,
+        "clarify_options": [],
+        "changed_conditions": [
+          "metrics",
+          "group_by",
+          "time_dimension"
+        ],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "",
+        "reason": "",
+        "applied_rules": [
+          "distinguish_accident_claim"
+        ]
+      }
+    },
+    {
+      "id": "C5.T1",
+      "group": "C",
+      "input": {
+        "question": "지급액 또는 사고 건수 알려줘",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "CLARIFY",
+        "pc_metrics": []
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 0,
+          "value": 0
+        },
+        "time_dimension": "",
+        "requires_input": true,
+        "clarify_options": [
+          "기록된 보험금 지급액 합계",
+          "보험 사고 건수"
+        ],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "지급액 또는 사고 건수 중 어느 것을 조회하시겠어요?",
+        "reason": "",
+        "applied_rules": [
+          "preserve_explicit_user_intent"
+        ]
+      }
+    },
+    {
+      "id": "C5.T2",
+      "group": "C",
+      "input": {
+        "question": "2019년",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": {
+          "target_id": "9000101",
+          "original_question": "지급액 또는 사고 건수 알려줘",
+          "prompt": {
+            "message": "지급액 또는 사고 건수 중 어느 것을 조회하시겠어요?",
+            "requires_input": true,
+            "options": [
+              "기록된 보험금 지급액 합계",
+              "보험 사고 건수"
+            ]
+          },
+          "exchanges": [],
+          "conditions": {
+            "metrics": [],
+            "dimensions": [],
+            "group_by": [],
+            "role": null,
+            "time_expression": null,
+            "time_dimension": null,
+            "origins": {},
+            "disputed_fields": [],
+            "needs_payment_scope_consent": null,
+            "needs_metric_confirmation": false,
+            "metric_evidence_start": 0
+          }
+        },
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "CLARIFY",
+        "pc_metrics": [],
+        "pc_year": 2019
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "year",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 2019,
+          "value": 0
+        },
+        "time_dimension": "",
+        "requires_input": true,
+        "clarify_options": [
+          "기록된 보험금 지급액 합계",
+          "보험 사고 건수"
+        ],
+        "changed_conditions": [],
+        "pending_action": "continue",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "2019년 기간으로 지급액 또는 사고 건수 중 어느 것을 조회하시겠어요?",
+        "reason": "",
+        "applied_rules": []
+      }
+    },
+    {
+      "id": "C5.T3",
+      "group": "C",
+      "input": {
+        "question": "사고 건수",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": {
+          "target_id": "9000101",
+          "original_question": "지급액 또는 사고 건수 알려줘",
+          "prompt": {
+            "message": "2019년 기간으로 지급액 또는 사고 건수 중 어느 것을 조회하시겠어요?",
+            "requires_input": true,
+            "options": [
+              "기록된 보험금 지급액 합계",
+              "보험 사고 건수"
+            ]
+          },
+          "exchanges": [
+            {
+              "prompt": {
+                "message": "지급액 또는 사고 건수 중 어느 것을 조회하시겠어요?",
+                "requires_input": true,
+                "options": [
+                  "기록된 보험금 지급액 합계",
+                  "보험 사고 건수"
+                ]
+              },
+              "reply": "2019년"
+            }
+          ],
+          "conditions": {
+            "metrics": [],
+            "dimensions": [],
+            "group_by": [],
+            "role": null,
+            "time_expression": {
+              "kind": "year",
+              "year": 2019
+            },
+            "time_dimension": null,
+            "origins": {
+              "time_expression": "explicit"
+            },
+            "disputed_fields": [],
+            "needs_payment_scope_consent": null,
+            "needs_metric_confirmation": false,
+            "metric_evidence_start": 0
+          }
+        },
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "RESOLVED",
+        "query_ir": {
+          "subject": "9000101",
+          "role": null,
+          "metrics": [
+            "accident_count"
+          ],
+          "dimensions": [],
+          "group_by": [],
+          "period": {
+            "start": "2019-01",
+            "end": "2019-12",
+            "date_type": "accident_month"
+          }
+        }
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "year",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 2019,
+          "value": 0
+        },
+        "time_dimension": "",
+        "requires_input": true,
+        "clarify_options": [
+          "기록된 보험금 지급액 합계",
+          "보험 사고 건수"
+        ],
+        "changed_conditions": [],
+        "pending_action": "continue",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "2019년 기간으로 지급액 또는 사고 건수 중 어느 것을 조회하시겠어요?",
+        "reason": "",
+        "applied_rules": []
+      }
+    },
+    {
+      "id": "C6",
+      "group": "C",
+      "input": {
+        "question": "지급월 기준, 역할 구분 없이 보여 주세요",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": {
+          "target_id": "9000101",
+          "original_question": "2019년 피보험자 지급액을 지급월별로 보여 줘",
+          "prompt": {
+            "message": "어느 기준으로 조회할까요?",
+            "requires_input": false,
+            "options": [
+              "사고월 기준",
+              "지급월 기준"
+            ]
+          },
+          "exchanges": [],
+          "conditions": {
+            "metrics": [
+              "paid_amount_sum"
+            ],
+            "dimensions": [],
+            "group_by": [
+              "payment_month"
+            ],
+            "role": "insured",
+            "time_expression": {
+              "kind": "year",
+              "year": 2019
+            },
+            "time_dimension": null,
+            "origins": {
+              "metrics": "explicit",
+              "role": "explicit",
+              "group_by": "explicit",
+              "time_expression": "explicit"
+            },
+            "disputed_fields": [],
+            "needs_payment_scope_consent": null,
+            "needs_metric_confirmation": false,
+            "metric_evidence_start": 0
+          }
+        },
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "RESOLVED",
+        "query_ir": {
+          "subject": "9000101",
+          "role": null,
+          "metrics": [
+            "paid_amount_sum"
+          ],
+          "dimensions": [],
+          "group_by": [
+            "payment_month"
+          ],
+          "period": {
+            "start": "2019-01",
+            "end": "2019-12",
+            "date_type": "payment_month"
+          }
+        }
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "RESOLVED",
+        "metrics": [
+          "paid_amount_sum"
+        ],
+        "dimensions": [],
+        "group_by": [
+          "payment_month"
+        ],
+        "role": "",
+        "time_expression": {
+          "kind": "year",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 2019,
+          "value": 0
+        },
+        "time_dimension": "payment_month",
+        "requires_input": false,
+        "clarify_options": [],
+        "changed_conditions": [
+          "role",
+          "time_dimension"
+        ],
+        "pending_action": "continue",
+        "inherit": [
+          "metrics",
+          "dimensions",
+          "group_by"
+        ],
+        "target_change": false,
+        "clarification": "",
+        "reason": "",
+        "applied_rules": [
+          "payment_attribution_scope",
+          "role_population"
+        ]
+      }
+    },
+    {
+      "id": "D1",
+      "group": "D",
+      "input": {
+        "question": "2018년, 지급월 기준으로",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": {
+          "target_id": "9000101",
+          "original_question": "지급액 얼마야?",
+          "prompt": {
+            "message": "어느 기간과 기준월로 조회할까요?",
+            "requires_input": true,
+            "options": []
+          },
+          "exchanges": [],
+          "conditions": {
+            "metrics": [
+              "paid_amount_sum"
+            ],
+            "dimensions": [],
+            "group_by": [],
+            "role": null,
+            "time_expression": null,
+            "time_dimension": null,
+            "origins": {
+              "metrics": "explicit"
+            },
+            "disputed_fields": [],
+            "needs_payment_scope_consent": null,
+            "needs_metric_confirmation": false,
+            "metric_evidence_start": 0
+          }
+        },
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "RESOLVED",
+        "query_ir": {
+          "subject": "9000101",
+          "role": null,
+          "metrics": [
+            "paid_amount_sum"
+          ],
+          "dimensions": [],
+          "group_by": [],
+          "period": {
+            "start": "2018-01",
+            "end": "2018-12",
+            "date_type": "payment_month"
+          }
+        }
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [
+          "paid_amount_sum"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "year",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 2018,
+          "value": 0
+        },
+        "time_dimension": "payment_month",
+        "requires_input": false,
+        "clarify_options": [],
+        "changed_conditions": [
+          "time_dimension",
+          "time_expression"
+        ],
+        "pending_action": "continue",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "2018년 지급월 기준으로 보험금 지급액 합계를 조회하겠습니다. 월별로 구분해서 볼까요, 아니면 전체 합계만 볼까요?",
+        "reason": "",
+        "applied_rules": [
+          "distinguish_payment_and_investigation_month"
+        ]
+      }
+    },
+    {
+      "id": "D2",
+      "group": "D",
+      "input": {
+        "question": "같은 기간의 사고 건수는?",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": {
+          "subject": "9000101",
+          "role": null,
+          "metrics": [
+            "paid_amount_sum"
+          ],
+          "dimensions": [],
+          "period": {
+            "start": "2019-01",
+            "end": "2019-12",
+            "date_type": "payment_month"
+          },
+          "group_by": []
+        },
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "RESOLVED",
+        "query_ir": {
+          "subject": "9000101",
+          "role": null,
+          "metrics": [
+            "accident_count"
+          ],
+          "dimensions": [],
+          "group_by": [],
+          "period": {
+            "start": "2019-01",
+            "end": "2019-12",
+            "date_type": "accident_month"
+          }
+        },
+        "pc_time_expression_preserved": true,
+        "pc_time_dimension": null
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "RESOLVED",
+        "metrics": [
+          "accident_count"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "range",
+          "start": "2019-01",
+          "end": "2019-12",
+          "month": "",
+          "year": 0,
+          "value": 0
+        },
+        "time_dimension": "accident_month",
+        "requires_input": false,
+        "clarify_options": [],
+        "changed_conditions": [
+          "metrics",
+          "time_dimension"
+        ],
+        "pending_action": "",
+        "inherit": [
+          "role"
+        ],
+        "target_change": false,
+        "clarification": "",
+        "reason": "",
+        "applied_rules": [
+          "distinguish_accident_claim",
+          "role_population"
+        ]
+      }
+    },
+    {
+      "id": "D3",
+      "group": "D",
+      "input": {
+        "question": "2019년 피보험자 지급액 합계는?",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": {
+          "subject": "9000101",
+          "role": "insured",
+          "metrics": [
+            "claim_count"
+          ],
+          "dimensions": [],
+          "period": {
+            "start": "2019-01",
+            "end": "2019-12",
+            "date_type": "accident_month"
+          },
+          "group_by": []
+        },
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "RESOLVED",
+        "query_ir": {
+          "subject": "9000101",
+          "role": "insured",
+          "metrics": [
+            "paid_amount_sum"
+          ],
+          "dimensions": [],
+          "group_by": [],
+          "period": {
+            "start": "2019-01",
+            "end": "2019-12",
+            "date_type": "payment_month"
+          }
+        },
+        "pc_role": "insured",
+        "pc_time_dimension": null
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [
+          "paid_amount_sum"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "insured",
+        "time_expression": {
+          "kind": "year",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 2019,
+          "value": 0
+        },
+        "time_dimension": "payment_month",
+        "requires_input": false,
+        "clarify_options": [],
+        "changed_conditions": [
+          "metrics",
+          "time_dimension"
+        ],
+        "pending_action": "continue",
+        "inherit": [
+          "role"
+        ],
+        "target_change": false,
+        "clarification": "지급액은 지급월 기준으로 조회됩니다. 2019년 지급월 기준으로 조회할까요, 아니면 사고발생월 기준으로 조회할까요?",
+        "reason": "",
+        "applied_rules": [
+          "payment_attribution_scope",
+          "distinguish_payment_and_investigation_month",
+          "role_population"
+        ]
+      }
+    },
+    {
+      "id": "B6_R2",
+      "group": "B6_REPEAT",
+      "input": {
+        "question": "지급조사된 청구가 몇 건이야?",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "CLARIFY",
+        "pc_metrics": [
+          "investigated_claim_count"
+        ],
+        "pc_time_expression": null,
+        "pc_time_dimension": null
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [
+          "investigated_claim_count"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 0,
+          "value": 0
+        },
+        "time_dimension": "",
+        "requires_input": true,
+        "clarify_options": [],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "조회 기간을 지정해 주세요. 예: 특정 월, 연도, 최근 N개월 등",
+        "reason": "",
+        "applied_rules": [
+          "distinguish_investigation_fraud"
+        ]
+      }
+    },
+    {
+      "id": "B6_R3",
+      "group": "B6_REPEAT",
+      "input": {
+        "question": "지급조사된 청구가 몇 건이야?",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "CLARIFY",
+        "pc_metrics": [
+          "investigated_claim_count"
+        ],
+        "pc_time_expression": null,
+        "pc_time_dimension": null
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "CLARIFY",
+        "metrics": [
+          "investigated_claim_count"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "",
+          "start": "",
+          "end": "",
+          "month": "",
+          "year": 0,
+          "value": 0
+        },
+        "time_dimension": "",
+        "requires_input": true,
+        "clarify_options": [],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "조회 기간을 지정해 주세요. (예: 특정 월, 연도, 최근 N개월)",
+        "reason": "",
+        "applied_rules": [
+          "distinguish_investigation_fraud"
+        ]
+      }
+    },
+    {
+      "id": "B6_POS",
+      "group": "B6_CONTROL",
+      "input": {
+        "question": "2020년 6월 지급조사된 청구가 몇 건이야?",
+        "target_id": "9000101",
+        "data_reference_month": "2020-06",
+        "previous_ir": null,
+        "pending_clarification": null,
+        "catalog": "insurance"
+      },
+      "expected": {
+        "status": "RESOLVED",
+        "query_ir": {
+          "subject": "9000101",
+          "role": null,
+          "metrics": [
+            "investigated_claim_count"
+          ],
+          "dimensions": [],
+          "group_by": [],
+          "period": {
+            "start": "2020-06",
+            "end": "2020-06",
+            "date_type": "payment_month"
+          }
+        },
+        "pc_time_dimension": null
+      },
+      "stop_reason": "end_turn",
+      "raw_output": {
+        "status": "RESOLVED",
+        "metrics": [
+          "investigated_claim_count"
+        ],
+        "dimensions": [],
+        "group_by": [],
+        "role": "",
+        "time_expression": {
+          "kind": "month",
+          "start": "2020-06",
+          "end": "2020-06",
+          "month": "2020-06",
+          "year": 2020,
+          "value": 0
+        },
+        "time_dimension": "payment_month",
+        "requires_input": false,
+        "clarify_options": [],
+        "changed_conditions": [],
+        "pending_action": "",
+        "inherit": [],
+        "target_change": false,
+        "clarification": "",
+        "reason": "",
+        "applied_rules": [
+          "distinguish_investigation_fraud",
+          "role_population"
+        ]
+      }
+    }
+  ]
+}

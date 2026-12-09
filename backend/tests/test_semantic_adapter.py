@@ -44,7 +44,7 @@ def interp(fake: FakeInterpreter, **kwargs) -> SemanticLayerInterpreter:
 
 def test_resolved_becomes_query_ir() -> None:
     fake = FakeInterpreter()
-    result = interp(fake).interpret("청구 몇 건이야", "101", [], None, [])
+    result = interp(fake).interpret("2019년 청구 몇 건이야", "101", [], None, [])
     assert result.status is InternalStatus.RESOLVED
     assert result.query_ir == QueryIR(
         subject="101",
@@ -54,10 +54,11 @@ def test_resolved_becomes_query_ir() -> None:
     assert "distinguish_accident_claim" in result.applied_rules
     assert result.semantic.time_basis
     assert fake.requests[0] == {
-        "question": "청구 몇 건이야",
+        "question": "2019년 청구 몇 건이야",
         "pending_clarification": None,
         "target_id": "101",
         "data_reference_month": "2020-06",  # config.DATA_END
+        "data_start_month": "2018-06",  # config.DATA_START
         "previous_ir": None,
         "attempted_ir": None,
         "feedback": [],
@@ -123,7 +124,9 @@ def test_graph_with_semantic_adapter_carries_previous_ir() -> None:
     components = mock_components()
     components.interpreter = interp(fake)
     service = QueryService(components)
-    first = service.ask(QueryRequest(session_id="sem", question="청구 몇 건이야", target="101"))
+    first = service.ask(
+        QueryRequest(session_id="sem", question="2019년 청구 몇 건이야", target="101")
+    )
     service.ask(QueryRequest(session_id="sem", question="그럼 월별로는?", target="101"))
     assert first.status == "ANSWER"
     assert first.evidence.query_ir == {

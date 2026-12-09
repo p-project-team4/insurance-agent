@@ -176,26 +176,44 @@ def test_domain_interpreter_merges_restated_confirmed_role_and_new_period():
     assert request.pending_clarification.conditions == confirmed
 
 
-def test_absent_group_reference_does_not_execute_an_ungrouped_pending_query():
+def test_absent_group_reference_distinguishes_harmless_empty_keep_from_indicative_ref():
+    """#71: empty optional slot inherit without group reference preserves []; indicative reference clarifies."""
     pending = PendingClarification(
         target_id="101",
         original_question="청구 건수는?",
         prompt=ClarificationPrompt(message="어느 기간인가요?", requires_input=True),
         conditions=IntentConditions(metrics=["claim_count"]),
     )
-    req = SemanticRequest(
+    # Harmless empty-group inherit (#71): user only answered period, no group reference.
+    harmless_req = SemanticRequest(
         target_id="101", question="2018년", pending_clarification=pending
     )
-    result = resolve(
-        req,
+    harmless = resolve(
+        harmless_req,
         lambda *_: {
             "status": "RESOLVED",
             "pending_action": "continue",
             "inherit": ["group_by"],
         },
     )
-    assert result.status == "CLARIFY" and result.query_ir is None
-    assert result.pending_conditions.time_expression.year == 2018
+    assert harmless.status == "RESOLVED"
+    assert harmless.query_ir.group_by == []
+    assert harmless.query_ir.period.start == "2018-01"
+
+    # Indicative absent group reference: user explicitly referred to a non-existent prior group.
+    indicative_req = SemanticRequest(
+        target_id="101", question="같은 그룹으로 2018년", pending_clarification=pending
+    )
+    indicative = resolve(
+        indicative_req,
+        lambda *_: {
+            "status": "RESOLVED",
+            "pending_action": "continue",
+            "inherit": ["group_by"],
+        },
+    )
+    assert indicative.status == "CLARIFY" and indicative.query_ir is None
+    assert indicative.pending_conditions.time_expression.year == 2018
 
 
 @pytest.mark.parametrize(

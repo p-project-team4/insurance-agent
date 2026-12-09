@@ -95,11 +95,16 @@ def make_ir(subject, metrics, role="insured", date_type="accident_month", start=
 
 
 def test_normal_answer_matches_hand_calculation(ex):
-    # 사례 1(9000101): 지급액 100+200+300+400 = 1000
-    r = run(make_ir(9000101, ["paid_amount_sum"]), SCOPE, executor=ex)
+    # 사례 1(9000101): 지급액 100+200+300+400 = 1000 (실제 DB 가용 범위 2018-07~2020-06 완전 포함)
+    r = run(
+        make_ir(9000101, ["paid_amount_sum"], start="2018-07", end="2020-06"),
+        SCOPE,
+        executor=ex,
+    )
     assert r.status == EngineStatus.EXECUTED and r.empty_reason is None
     assert r.columns == ["paid_amount_sum"] and r.rows == [[1000]] and r.row_count == 1
     assert r.scope == {"대상": "9000101"} and r.elapsed_ms is not None
+    assert "요청 기간 중 데이터가 있는 구간만 집계" not in r.applied_rules
     assert {v["result"] for v in r.validation} == {"통과"}
 
 
@@ -182,6 +187,7 @@ def test_out_of_range_abstains(ex):
     r = run(make_ir(9000101, ["claim_count"], start="2030-01", end="2030-12"), SCOPE, executor=ex)
     assert (r.status, r.reason_code) == (EngineStatus.ABSTAIN, "ABSTAIN_OUT_OF_RANGE")
     assert r.empty_reason == EmptyReason.NO_DATA_IN_RANGE and r.rows == []
+    assert r.scope == {"대상": "9000101", "데이터 제공 범위": "2018-07~2020-06"}
     r = run(
         make_ir(9000101, ["paid_amount_sum"], date_type="payment_month", start="2030-01",
                 end="2030-12"),
@@ -189,12 +195,31 @@ def test_out_of_range_abstains(ex):
         executor=ex,
     )  # fmt: skip
     assert r.reason_code == "ABSTAIN_OUT_OF_RANGE"
+    assert r.scope == {"대상": "9000101", "데이터 제공 범위": "2018-07~2020-06"}
 
 
 def test_partial_range_runs_with_rule(ex):
     r = run(make_ir(9000101, ["claim_count"], start="2000-01", end="2020-06"), SCOPE, executor=ex)
     assert r.status == EngineStatus.EXECUTED and r.rows == [[1]]
     assert "요청 기간 중 데이터가 있는 구간만 집계" in r.applied_rules
+    assert r.scope == {
+        "대상": "9000101",
+        "데이터 제공 범위": "2018-07~2020-06",
+        "실제 반영 기간": "2018-07~2020-06",
+    }
+    # 1개월 드리프트(2018-06~2020-06 vs 실DB 2018-07~2020-06)도 부분 집계 메타를 기록
+    drift = run(
+        make_ir(9000101, ["paid_amount_sum"], start="2018-06", end="2020-06"),
+        SCOPE,
+        executor=ex,
+    )
+    assert drift.status == EngineStatus.EXECUTED and drift.rows == [[1000]]
+    assert "요청 기간 중 데이터가 있는 구간만 집계" in drift.applied_rules
+    assert drift.scope == {
+        "대상": "9000101",
+        "데이터 제공 범위": "2018-07~2020-06",
+        "실제 반영 기간": "2018-07~2020-06",
+    }
 
 
 def test_scope_violation_blocks(ex):

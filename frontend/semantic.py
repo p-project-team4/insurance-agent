@@ -60,6 +60,13 @@ def _ym(value) -> str:
     return s.replace("-", ".") if len(s) == 7 and s[4] == "-" else s
 
 
+def escape_markdown_tilde(text: str | None) -> str:
+    """Streamlit GFM 마크다운이 쌍으로 나온 '~'를 취소선(<del>)으로 오파싱하지 않도록 이스케이프한다."""
+    if not text:
+        return ""
+    return str(text).replace("\\~", "~").replace("~", "\\~")
+
+
 def _names(ids, table) -> str:
     return ", ".join(table.get(str(i), str(i)) for i in ids or [])
 
@@ -77,6 +84,12 @@ def time_basis_text(basis: str | None, period: dict | None = None) -> str | None
         return f"데이터 기준월({month})을 기준으로 계산"
     if basis.startswith("current_date="):
         return f"오늘 날짜({basis.split('=', 1)[1]})를 기준으로 계산"
+    if basis.startswith("available_range="):
+        raw = basis.split("=", 1)[1]
+        if ".." in raw:
+            start, end = raw.split("..", 1)
+            return f"가용 데이터 전체 범위({_ym(start)} ~ {_ym(end)}) 적용"
+        return f"가용 데이터 전체 범위({raw}) 적용"
     return basis
 
 

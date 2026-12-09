@@ -21,6 +21,7 @@ BASIS = JudgeDecision(
 
 @pytest.mark.parametrize("source", ["judge", "engine"])
 def test_corrected_period_survives_downstream_clarification(source):
+    original = "2018년 관련 청구에 기록된 지급액 합계는?"
     judge = Mock()
     judge.check.side_effect = [BASIS, PASS] if source == "judge" else [PASS, PASS]
     d = Dialogue(
@@ -34,7 +35,7 @@ def test_corrected_period_survives_downstream_clarification(source):
             EngineResult(status="CLARIFY", message="어느 월 기준인가요?"),
             EngineResult(columns=["n"], rows=[[1]]),
         ]
-    d.ask(ORIGINAL)
+    d.ask(original)
     assert d.ask("기간은 2019년으로 조회해 주세요").status == "CLARIFY"
     reply = "2번" if source == "judge" else "지급월 기준"
     assert d.ask(reply).status == "ANSWER"
@@ -42,25 +43,62 @@ def test_corrected_period_survives_downstream_clarification(source):
     assert d.engine.run.call_count == (1 if source == "judge" else 2)
     correction = "기간은 2019년으로 조회해 주세요"
     first, second = judge.check.call_args_list
-    assert first.kwargs["confirmed_context"] == [ORIGINAL, correction]
-    assert second.kwargs["confirmed_context"] == [ORIGINAL, correction, "지급월 기준"]
+    assert first.kwargs["confirmed_context"] == [original, correction]
+    assert second.kwargs["confirmed_context"] == [original, correction, "지급월 기준"]
     for call in (first, second):
         assert (call.args[1].period.start, call.args[1].period.end) == ("2019-01", "2019-12")
 
 
+def test_corrected_period_and_scope_consent_survive_downstream_judge_clarification():
+    """Personal receipt wording waits for explicit consent and keeps the corrected 2019 period."""
+    judge = Mock()
+    judge.check.side_effect = [BASIS, PASS]
+    d = Dialogue(
+        PAYMENT,
+        dict(ACCEPT, time_expression=year(2019), changed_conditions=["time_expression"]),
+        ACCEPT,
+        dict(ACCEPT, time_expression=year(2019), time_dimension="payment_month"),
+        judge=judge,
+    )
+    d.ask(ORIGINAL)
+    # Period correction alone cannot bypass scope consent (Engine 0 calls, Judge 0 calls).
+    assert d.ask("기간은 2019년으로 조회해 주세요").status == "CLARIFY"
+    assert d.engine.run.call_count == 0 and judge.check.call_count == 0
+    assert d.state()["pending_clarification"]["conditions"]["time_expression"] == year(2019)
+    # Explicit scope consent triggers Judge BASIS CLARIFY while keeping 2019 period.
+    assert d.ask("네").status == "CLARIFY"
+    assert d.engine.run.call_count == 0 and judge.check.call_count == 1
+    assert d.state()["pending_clarification"]["conditions"]["time_expression"] == year(2019)
+    assert d.state()["pending_clarification"]["conditions"]["needs_payment_scope_consent"] is False
+    # Answering Judge's basis option executes with corrected 2019 period.
+    assert d.ask("2번").status == "ANSWER"
+    assert d.engine.run.call_count == 1
+    assert d.engine.run.call_args.args[0].period.start == "2019-01"
+    assert d.engine.run.call_args.args[0].period.date_type == "payment_month"
+
+
 @pytest.mark.parametrize(
-    ("initial", "reply", "flags", "expected"),
+    ("initial", "reply", "flags", "expected", "needs_consent"),
     [
-        ({"status": "CLARIFY", "clarification": PAYMENT["clarification"]}, "네", [], 2018),
-        (PAYMENT, "네", ["time_expression"], 2018),
-        (PAYMENT, "기간은 2019년으로 조회해 주세요", [], 2019),
+        ({"status": "CLARIFY", "clarification": PAYMENT["clarification"]}, "네", [], 2018, False),
+        (PAYMENT, "네", ["time_expression"], 2018, False),
+        (PAYMENT, "기간은 2019년으로 조회해 주세요", [], 2019, True),
     ],
 )
-def test_period_grounded_in_user_words(initial, reply, flags, expected):
-    d = Dialogue(CLAIM, initial, dict(ACCEPT, time_expression=year(2019), changed_conditions=flags))
+def test_period_grounded_in_user_words(initial, reply, flags, expected, needs_consent):
+    outputs = [CLAIM, initial, dict(ACCEPT, time_expression=year(2019), changed_conditions=flags)]
+    if needs_consent:
+        outputs.append(ACCEPT)
+    d = Dialogue(*outputs)
     d.ask("2019년 청구 건수는?")
     d.ask(ORIGINAL)
-    assert d.ask(reply).status == "ANSWER"
+    if needs_consent:
+        assert d.ask(reply).status == "CLARIFY"
+        assert d.engine.run.call_count == 1
+        assert d.state()["pending_clarification"]["conditions"]["time_expression"] == year(expected)
+        assert d.ask("네").status == "ANSWER"
+    else:
+        assert d.ask(reply).status == "ANSWER"
     assert d.engine.run.call_count == 2
     assert d.engine.run.call_args.args[0].period.start == f"{expected}-01"
 
@@ -141,7 +179,7 @@ def test_guard_keeps_current_policy_with_pending_prompt(reply):
     d = Dialogue(
         PAYMENT, dict(ACCEPT, time_expression=year(2019), changed_conditions=["time_expression"])
     )
-    d.ask("2018년 직접 수령액은?")
+    d.ask("2018년 지급액 합계는?")
     result = d.ask(reply)
     if decision.hit:
         assert result.reason_code == decision.reason_code
@@ -403,7 +441,7 @@ def test_complete_lookup_that_names_the_offered_metric_keeps_pending():
 )
 def test_qualified_date_never_pins_an_excluded_or_anchor_date(reply, candidate):
     d = Dialogue(PAYMENT, candidate, ACCEPT)
-    d.ask("2018년부터 2019년까지 직접 수령한 보험금은?")
+    d.ask("2018년부터 2019년까지 지급액 합계는?")
     assert d.ask(reply).status == "CLARIFY"
     d.engine.run.assert_not_called()
     assert d.state()["pending_clarification"]["conditions"]["time_expression"] is None
@@ -493,7 +531,7 @@ def test_judge_metric_confusion_requires_new_evidence(unconfirmed):
         PASS,
     ]
     d = Dialogue(
-        CLAIM,
+        dict(CLAIM, time_expression=year(2018)),
         dict(ACCEPT, metrics=[unconfirmed]),
         dict(ACCEPT, metrics=["accident_count"]),
         judge=judge,
@@ -588,3 +626,248 @@ def test_metric_alternative_preserves_calendar_year(alternative):
     assert d.ask("청구 건수").status == "ANSWER"
     ir = d.engine.run.call_args.args[0]
     assert (ir.metrics, ir.period.start, ir.period.end) == (["claim_count"], "2019-01", "2019-12")
+
+
+def test_issue75_inherited_role_survives_judge_basis_invalidation_in_graph():
+    """#75 + invalidation: inherited role survives Judge TIME_BASIS_CONFUSION."""
+    judge = Mock()
+    judge.check.side_effect = [PASS, BASIS, PASS]
+    d = Dialogue(
+        dict(CLAIM, role="insured"),
+        {
+            "status": "RESOLVED",
+            "metrics": ["paid_amount_sum"],
+            "role": "insured",
+            "inherit": ["role"],
+            "time_expression": year(2019),
+            "time_dimension": "payment_month",
+        },
+        dict(ACCEPT, time_dimension="payment_month"),
+        judge=judge,
+    )
+    assert d.ask("2019년 피보험자 청구 건수는?").status == "ANSWER"
+    stop = d.ask("2019년 피보험자 지급액 합계는?")
+    assert stop.status == "CLARIFY"
+    assert d.engine.run.call_count == 1
+    cond = d.state()["pending_clarification"]["conditions"]
+    assert cond["role"] == "insured"
+    assert cond["origins"]["role"] == "inherited"
+    assert cond["time_dimension"] is None
+    assert "time_dimension" in cond["disputed_fields"]
+
+    final = d.ask("2번")
+    assert final.status == "ANSWER"
+    assert d.engine.run.call_count == 2
+    ir = d.engine.run.call_args.args[0]
+    assert (ir.role, ir.metrics, ir.period.date_type) == (
+        "insured",
+        ["paid_amount_sum"],
+        "payment_month",
+    )
+
+
+def test_b6_period_hallucination_never_reaches_engine_in_graph():
+    """B6 end-to-end: hallucinated data_reference_month stops at CLARIFY with 0 Engine calls."""
+    d = Dialogue(
+        {
+            "status": "RESOLVED",
+            "metrics": ["investigated_claim_count"],
+            "time_expression": {"kind": "month", "month": "2020-06"},
+            "time_dimension": "payment_month",
+        },
+        {
+            "status": "RESOLVED",
+            "pending_action": "continue",
+            "time_expression": year(2019),
+        },
+    )
+    first = d.ask("지급조사된 청구가 몇 건이야?")
+    assert first.status == "CLARIFY"
+    assert first.evidence.query_ir is None
+    d.engine.run.assert_not_called()
+    cond = d.state()["pending_clarification"]["conditions"]
+    assert cond["metrics"] == ["investigated_claim_count"]
+    assert cond["time_expression"] is None
+    assert cond["time_dimension"] is None
+
+    second = d.ask("2019년")
+    assert second.status == "ANSWER"
+    assert d.engine.run.call_count == 1
+    ir = d.engine.run.call_args.args[0]
+    assert (ir.metrics, ir.period.start, ir.period.end) == (
+        ["investigated_claim_count"],
+        "2019-01",
+        "2019-12",
+    )
+
+
+def test_c5_t3_pending_metric_convergence_executes_once_on_turn3_in_graph():
+    """C5.T3 end-to-end: stuck repeated CLARIFY converges on explicit metric reply."""
+    options = ["기록된 보험금 지급액 합계", "보험 사고 건수"]
+    d = Dialogue(
+        {
+            "status": "CLARIFY",
+            "clarification": "어느 항목을 조회할까요?",
+            "clarify_options": options,
+        },
+        {
+            "status": "CLARIFY",
+            "pending_action": "continue",
+            "time_expression": year(2019),
+            "clarification": "어느 항목을 조회할까요?",
+            "clarify_options": options,
+        },
+        {
+            "status": "CLARIFY",
+            "pending_action": "continue",
+            "metrics": [],
+            "time_expression": year(2019),
+            "clarification": "어느 항목을 조회할까요?",
+            "clarify_options": options,
+        },
+    )
+    assert d.ask("지급액 또는 사고 건수 알려줘.").status == "CLARIFY"
+    assert d.ask("2019년.").status == "CLARIFY"
+    d.engine.run.assert_not_called()
+    ans = d.ask("사고 건수.")
+    assert ans.status == "ANSWER"
+    assert d.engine.run.call_count == 1
+    ir = d.engine.run.call_args.args[0]
+    assert (ir.metrics, ir.period.start, ir.period.end, ir.period.date_type) == (
+        ["accident_count"],
+        "2019-01",
+        "2019-12",
+        "accident_month",
+    )
+
+
+def test_c1_t3_explicit_scope_consent_converges_after_basis_reply_in_graph():
+    """C1.T1->T2->T3: 0 Engine calls before consent, 1 exact call on consent."""
+    scope_msg = (
+        "대상자 관련 청구 전체에 기록된 지급액 합계로 조회할까요? "
+        "이 범위에 동의하시면 진행하겠습니다."
+    )
+    d = Dialogue(
+        {
+            "status": "CLARIFY",
+            "metrics": ["paid_amount_sum"],
+            "time_expression": year(2018),
+            "time_dimension": "payment_month",
+            "requires_input": True,
+            "clarify_options": ["대상자 관련 청구 전체에 기록된 지급액 합계로 조회하겠습니다."],
+            "clarification": scope_msg,
+            "applied_rules": ["payment_attribution_scope"],
+        },
+        {
+            "status": "CLARIFY",
+            "pending_action": "continue",
+            "requires_input": True,
+            "clarify_options": ["대상자 관련 청구 전체에 기록된 지급액 합계로 조회하겠습니다."],
+            "clarification": scope_msg,
+            "applied_rules": ["payment_attribution_scope"],
+        },
+        {
+            "status": "CLARIFY",
+            "pending_action": "continue",
+            "requires_input": True,
+            "clarify_options": ["지급월 기준으로 2018년에 기록된 지급액 합계를 조회하시겠습니까?"],
+            "clarification": "현재 입력은 범위 동의 의사로 보입니다. 함께 진행할까요?",
+            "applied_rules": ["payment_attribution_scope"],
+        },
+    )
+    assert d.ask("2018년에 직접 수령한 보험금은?").status == "CLARIFY"
+    assert d.ask("지급월 기준").status == "CLARIFY"
+    d.engine.run.assert_not_called()
+    cond2 = d.state()["pending_clarification"]["conditions"]
+    assert cond2["needs_payment_scope_consent"] is True
+    assert cond2["time_dimension"] == "payment_month"
+
+    ans = d.ask("대상자 관련 청구 전체에 기록된 지급액 합계로 조회해 주세요")
+    assert ans.status == "ANSWER"
+    assert d.engine.run.call_count == 1
+    ir = d.engine.run.call_args.args[0]
+    assert (ir.metrics, ir.period.start, ir.period.end, ir.period.date_type) == (
+        ["paid_amount_sum"],
+        "2018-01",
+        "2018-12",
+        "payment_month",
+    )
+
+
+def test_period_contradiction_retries_and_never_executes_wrong_period_in_graph():
+    """Explicit period contradiction triggers RETRY with feedback and executes only corrected IR."""
+    d = Dialogue(
+        {
+            "status": "RESOLVED",
+            "metrics": ["accident_count"],
+            "time_expression": year(2019),
+        },
+        {
+            "status": "RESOLVED",
+            "metrics": ["accident_count"],
+            "time_expression": {"kind": "range", "start": "2019-01", "end": "2019-06"},
+        },
+    )
+    ans = d.ask("2019년 상반기 사고 건수 알려줘.")
+    assert ans.status == "ANSWER"
+    assert d.engine.run.call_count == 1
+    assert len(d.requests) == 2
+    assert d.requests[1]["feedback"]
+    ir = d.engine.run.call_args.args[0]
+    assert (ir.period.start, ir.period.end) == ("2019-01", "2019-06")
+
+
+def test_previous_origins_preserves_explicit_basis_and_never_promotes_default_in_graph():
+    """Session state keeps explicit SlotOrigin across ANSWER turns and resets on target switch."""
+    # 1. Explicit time_dimension in Turn 1 survives Turn 2 follow-up as inherited.
+    d_explicit = Dialogue(
+        {
+            "status": "RESOLVED",
+            "metrics": ["paid_amount_sum"],
+            "time_expression": year(2019),
+            "time_dimension": "payment_month",
+        },
+        {
+            "status": "RESOLVED",
+            "metrics": ["paid_amount_sum"],
+            "time_expression": year(2018),
+            "time_dimension": "payment_month",
+            "inherit": ["metrics", "dimensions", "group_by", "role"],
+            "changed_conditions": ["time_expression"],
+        },
+        {
+            "status": "RESOLVED",
+            "metrics": ["paid_amount_sum"],
+            "time_expression": year(2019),
+            "time_dimension": "payment_month",
+        },
+    )
+    assert d_explicit.ask("2019년 지급월 기준으로 지급액 합계는?").status == "ANSWER"
+    assert d_explicit.state()["previous_origins"]["time_dimension"] == "explicit"
+    assert d_explicit.ask("기간은 2018년으로 조회해 주세요").status == "ANSWER"
+    assert d_explicit.state()["previous_origins"]["time_dimension"] == "inherited"
+    # Switching target resets previous_origins alongside previous_ir.
+    assert d_explicit.ask("2019년 지급액 합계는?", target="102").status == "ANSWER"
+    assert "time_dimension" not in (d_explicit.state().get("previous_origins") or {})
+
+    # 2. Default time_dimension in Turn 1 is NEVER promoted on Turn 2.
+    d_default = Dialogue(
+        {
+            "status": "RESOLVED",
+            "metrics": ["paid_amount_sum"],
+            "time_expression": year(2019),
+            "time_dimension": "payment_month",
+        },
+        {
+            "status": "RESOLVED",
+            "metrics": ["paid_amount_sum"],
+            "time_expression": year(2018),
+            "time_dimension": "payment_month",
+            "inherit": ["metrics", "dimensions", "group_by", "role"],
+            "changed_conditions": ["time_expression"],
+        },
+    )
+    assert d_default.ask("2019년 지급액 합계는?").status == "ANSWER"
+    assert "time_dimension" not in d_default.state()["previous_origins"]
+    assert d_default.ask("기간은 2018년으로 조회해 주세요").status == "ANSWER"
+    assert "time_dimension" not in d_default.state()["previous_origins"]

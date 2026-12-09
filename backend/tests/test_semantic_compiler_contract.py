@@ -28,7 +28,7 @@ def test_semantic_ir_compiles_with_independent_period_and_group(
     from semantic_layer.models import SemanticRequest
     from semantic_layer.service import INSURANCE_CATALOG, resolve
 
-    request = SemanticRequest(question="계약 검증용 모의 질의", target_id="101")
+    request = SemanticRequest(question="최근 6개월 계약 검증용 모의 질의", target_id="101")
     intent = InterpretedIntent(
         status="RESOLVED",
         metrics=metric_ids,

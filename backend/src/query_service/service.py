@@ -83,9 +83,24 @@ TRUNCATED_MESSAGE = (
 )
 
 
+def _partial_range_from_scope(scope: dict[str, Any] | None) -> tuple[str, str, str, str] | None:
+    if not isinstance(scope, dict):
+        return None
+    avail = scope.get("데이터 제공 범위")
+    eff = scope.get("실제 반영 기간")
+    if isinstance(avail, str) and isinstance(eff, str) and "~" in avail and "~" in eff:
+        a_s, a_e = avail.split("~", 1)
+        e_s, e_e = eff.split("~", 1)
+        return (a_s, a_e, e_s, e_e)
+    return None
+
+
 def to_response(state: dict[str, Any]) -> QueryResponse:
     status = Status(state["status"])
     truncated = status is Status.ANSWER and bool(state.get("truncated"))
+    partial_range = (
+        _partial_range_from_scope(state.get("scope")) if status is Status.ANSWER else None
+    )
     table = None
     # BLOCK이면 표를 절대 내보내지 않는다 (UI 규칙과 같음).
     if status is Status.ANSWER and state.get("columns"):
@@ -100,11 +115,31 @@ def to_response(state: dict[str, Any]) -> QueryResponse:
             state.get("query_ir"),
             empty_reason=state.get("empty_reason"),
             truncated=truncated,
+            partial_range=partial_range,
         )
+    message = state.get("message")
+    if status is Status.ANSWER and not message:
+        if truncated:
+            message = TRUNCATED_MESSAGE
+        elif partial_range is not None:
+            a_s, a_e, e_s, e_e = partial_range
+            eff_text = f"{e_s.replace('-', '.')}~{e_e.replace('-', '.')}"
+            avail_text = f"{a_s.replace('-', '.')}~{a_e.replace('-', '.')}"
+            req_period = (state.get("query_ir") or {}).get("period") or {}
+            req_s, req_e = req_period.get("start"), req_period.get("end")
+            req_part = (
+                f"({req_s.replace('-', '.')}~{req_e.replace('-', '.')})"
+                if isinstance(req_s, str) and isinstance(req_e, str)
+                else ""
+            )
+            message = (
+                f"요청 기간{req_part} 중 실제 데이터가 존재하는 구간({eff_text}, "
+                f"전체 데이터 범위: {avail_text})만 집계했습니다."
+            )
     return QueryResponse(
         status=status,
         answer=answer,
-        message=state.get("message") or (TRUNCATED_MESSAGE if truncated else None),
+        message=message,
         clarify_options=state.get("clarify_options") or [],
         table=table,
         evidence=Evidence(

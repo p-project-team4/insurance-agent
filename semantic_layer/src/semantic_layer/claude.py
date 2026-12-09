@@ -1,5 +1,6 @@
 """Claude adapter for packaged catalogs and trusted mock-data environments."""
 
+import copy
 import re
 from typing import Literal, Self
 
@@ -7,12 +8,14 @@ from insurance_common import QueryIR
 from pydantic import ValidationError
 
 from .clarification import ClarificationPrompt, PendingClarification, short_reply
+from .grounding import CatalogGrounding
 from .intent import (
     CalendarMonth,
     InheritedField,
     IntentConditions,
     InterpretedIntent,
     Model,
+    MonthRange,
     repeated_slot_updates,
 )
 from .models import SemanticRequest, SemanticResult
@@ -27,6 +30,7 @@ from .service import (
     load_catalog,
     redact_target_mentions,
 )
+from .wire import resolve_inherit_changed_updates
 
 # Catch recognizable contact/identity values accidentally pasted into a mock query.
 # The caller is responsible for the provenance of free text in this environment.
@@ -53,6 +57,7 @@ class _ClaudePeriod(Model):
         "this_year",
         "last_year",
         "this_month",
+        "all_available",
         "inherit",
     ]
     start: str
@@ -61,22 +66,68 @@ class _ClaudePeriod(Model):
     year: int
     value: int
 
-    def canonicalized(self) -> Self:
-        if (
-            self.kind != "month"
-            or self.year != 0
-            or self.value != 0
-            or not (self.start or self.end)
-            or not self.month
-            or self.start not in ("", self.month)
-            or self.end not in ("", self.month)
-        ):
+    def canonicalized(
+        self,
+        *,
+        data_start_month: str | None = None,
+        data_reference_month: str | None = None,
+    ) -> Self:
+        if self.kind == "all_available":
+            if self.month or self.year != 0 or self.value != 0:
+                return self
+            if not (self.start or self.end):
+                return self
+            if not data_start_month or not data_reference_month:
+                return self
+            if self.start in ("", data_start_month) and self.end in (
+                "",
+                data_reference_month,
+            ):
+                return self.model_copy(update={"start": "", "end": ""})
             return self
-        try:
-            CalendarMonth(kind="month", month=self.month)
-        except ValidationError:
-            raise output_error("invalid_month", ("time_expression", "month")) from None
-        return self.model_copy(update={"start": "", "end": ""})
+        if self.kind == "month":
+            if (
+                self.value != 0
+                or not self.month
+                or self.start not in ("", self.month)
+                or self.end not in ("", self.month)
+            ):
+                return self
+            try:
+                CalendarMonth(kind="month", month=self.month)
+            except ValidationError:
+                raise output_error(
+                    "invalid_month", ("time_expression", "month")
+                ) from None
+            expected_year = int(self.month[:4])
+            if self.year not in (0, expected_year):
+                return self
+            if not (self.start or self.end or self.year):
+                return self
+            return self.model_copy(update={"start": "", "end": "", "year": 0})
+        if self.kind == "year":
+            if self.month or self.value != 0 or not (1 <= self.year <= 9999):
+                return self
+            year_start = f"{self.year:04}-01"
+            year_end = f"{self.year:04}-12"
+            if (self.start, self.end) == (year_start, year_end):
+                return self.model_copy(update={"start": "", "end": ""})
+            return self
+        if self.kind == "range":
+            if self.month or self.value != 0 or not (self.start and self.end):
+                return self
+            try:
+                MonthRange(kind="range", start=self.start, end=self.end)
+            except ValidationError:
+                return self
+            if (
+                self.year
+                and self.start[:4] == self.end[:4]
+                and self.year == int(self.start[:4])
+            ):
+                return self.model_copy(update={"year": 0})
+            return self
+        return self
 
     def to_domain(self) -> dict | None:
         used = _PERIOD_FIELDS.get(self.kind, ())
@@ -112,21 +163,71 @@ class _ClaudeIntent(Model):
     reason: str
     applied_rules: list[str]
 
-    def canonicalized(self, previous: QueryIR | None) -> Self:
+    def canonicalized(
+        self,
+        previous: QueryIR | None,
+        *,
+        question: str | None = None,
+        grounding: CatalogGrounding | None = None,
+        data_start_month: str | None = None,
+        data_reference_month: str | None = None,
+    ) -> Self:
+        if (
+            self.status in ("ABSTAIN", "BLOCK")
+            and self.reason.strip()
+            and not self.clarification.strip()
+            and not self.clarify_options
+            and (not self.target_change or self.status == "BLOCK")
+        ):
+            return self.model_copy(
+                update={
+                    "metrics": [],
+                    "dimensions": [],
+                    "group_by": [],
+                    "role": "",
+                    "time_expression": _ClaudePeriod(
+                        kind="", start="", end="", month="", year=0, value=0
+                    ),
+                    "time_dimension": "",
+                    "inherit": [],
+                    "changed_conditions": [],
+                }
+            )
         updates: dict[str, object] = {
-            "time_expression": self.time_expression.canonicalized()
+            "time_expression": self.time_expression.canonicalized(
+                data_start_month=data_start_month,
+                data_reference_month=data_reference_month,
+            )
         }
-        updates.update(repeated_slot_updates(self, previous, empty_scalar=""))
-        return self.model_copy(update=updates)
+        if self.status == "CLARIFY" and self.clarification.strip() and self.reason:
+            updates["reason"] = ""
+        updates.update(
+            resolve_inherit_changed_updates(
+                self, previous, question=question, grounding=grounding
+            )
+        )
+        candidate = self.model_copy(update=updates)
+        repeated = repeated_slot_updates(candidate, previous, empty_scalar="")
+        return candidate.model_copy(update=repeated) if repeated else candidate
 
     def to_domain(
         self,
         confirmed: IntentConditions | None = None,
         *,
         previous: QueryIR | None = None,
+        question: str | None = None,
+        grounding: CatalogGrounding | None = None,
+        data_start_month: str | None = None,
+        data_reference_month: str | None = None,
     ) -> InterpretedIntent:
         # Pending responses use confirmed slots and the service's user-evidence merge.
-        canonical = self.canonicalized(previous if confirmed is None else None)
+        canonical = self.canonicalized(
+            previous if confirmed is None else None,
+            question=question,
+            grounding=grounding,
+            data_start_month=data_start_month,
+            data_reference_month=data_reference_month,
+        )
         values = canonical.model_dump(exclude={"time_expression"})
         for field in (
             "role",
@@ -168,6 +269,8 @@ def claude_interpreter(
 
     allowed_prompts = {}
     output_configs = {}
+    pending_output_configs = {}
+    groundings = {}
     for directory in (BUNDLED_CATALOG, INSURANCE_CATALOG):
         if directory.resolve() != directory:
             raise ValueError(
@@ -175,6 +278,7 @@ def claude_interpreter(
             )
         catalog = load_catalog(directory)
         allowed_prompts[directory] = build_prompt(catalog)
+        groundings[directory] = CatalogGrounding(catalog)
         schema = transform_schema(_ClaudeIntent.model_json_schema())
         rules = schema["properties"]["applied_rules"]
         if catalog.active_semantic_rule_ids:
@@ -183,6 +287,15 @@ def claude_interpreter(
             rules["maxItems"] = 0
         output_configs[directory] = {
             "format": {"type": "json_schema", "schema": schema}
+        }
+        pending_schema = copy.deepcopy(schema)
+        pending_schema["properties"]["pending_action"]["enum"] = [
+            "continue",
+            "new_question",
+            "cancel",
+        ]
+        pending_output_configs[directory] = {
+            "format": {"type": "json_schema", "schema": pending_schema}
         }
 
     if client is None:
@@ -206,6 +319,9 @@ def claude_interpreter(
                 reason="다른 대상자의 조회 맥락입니다.",
             )
 
+        def redact(text: str) -> str:
+            return redact_target_mentions(text, request.target_id)
+
         if pending:
             if prompt.catalog_dir == INSURANCE_CATALOG:
                 checked = check_request_target(request)
@@ -219,20 +335,26 @@ def claude_interpreter(
                 pending = checked.pending_clarification
 
             # Detector options may interpolate the selected ID without a subject label.
-            def redact(text: str) -> str:
-                return redact_target_mentions(text, request.target_id)
-
             request = request.model_copy(
                 update={
                     "question": redact(request.question),
                     "pending_clarification": pending.map_text(redact),
+                    "feedback": [redact(item) for item in request.feedback],
                     "previous_ir": None,
+                }
+            )
+        else:
+            request = request.model_copy(
+                update={
+                    "question": redact(request.question),
+                    "feedback": [redact(item) for item in request.feedback],
                 }
             )
         ir_fields = {"role", "metrics", "dimensions", "group_by", "period"}
         include = {
             "question": True,
             "data_reference_month": True,
+            "data_start_month": True,
             "feedback": True,
             "pending_clarification": {
                 "original_question": True,
@@ -296,13 +418,18 @@ def claude_interpreter(
                 return blocked
 
         # Check the stop reason on the raw message before attempting JSON validation.
+        active_config = (
+            pending_output_configs[prompt.catalog_dir]
+            if pending is not None
+            else output_configs[prompt.catalog_dir]
+        )
         message = client.messages.create(
             model=model,
             max_tokens=4096,
             system=f"{prompt}\n\n{_WIRE_INSTRUCTIONS}",
             messages=[{"role": "user", "content": payload}],
             thinking={"type": "disabled"},
-            output_config=output_configs[prompt.catalog_dir],
+            output_config=active_config,
         )
         if message.stop_reason == "end_turn":
             for block in message.content:
@@ -313,6 +440,10 @@ def claude_interpreter(
                         ).to_domain(
                             pending.conditions if pending else None,
                             previous=request.previous_ir,
+                            question=request.question,
+                            grounding=groundings[prompt.catalog_dir],
+                            data_start_month=request.data_start_month,
+                            data_reference_month=request.data_reference_month,
                         )
                     except ValidationError:
                         if classify_only:

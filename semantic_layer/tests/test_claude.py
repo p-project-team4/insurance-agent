@@ -661,7 +661,14 @@ def test_exact_claude_duplicates_match_clean_output_and_preserve_inputs(
 @pytest.mark.usefixtures("claude_sdk")
 def test_claude_inherits_non_default_basis_or_uses_an_explicit_change(inherit_basis):
     previous = PREVIOUS.model_copy(update={"metrics": ["paid_amount_sum"]})
-    request = INSURANCE_SAMPLE.model_copy(update={"previous_ir": previous})
+    question = (
+        "같은 기간으로 다시 조회해 줘"
+        if inherit_basis
+        else "같은 기간 지급월 기준으로 조회해 줘"
+    )
+    request = INSURANCE_SAMPLE.model_copy(
+        update={"previous_ir": previous, "question": question}
+    )
     output = _wire_output(
         time_expression={"kind": "inherit"},
         time_dimension="accident_month" if inherit_basis else "payment_month",
@@ -773,8 +780,11 @@ def test_month_duplicates_are_idempotent_and_match_exact_month_ir(endpoints):
     canonical = dto.canonicalized(None)
     assert canonical.model_dump() == clean
     assert canonical.canonicalized(None) == canonical
-    detailed_ir = _resolve_wire(Mock(), separate).query_ir
-    assert detailed_ir == _resolve_wire(Mock(), clean).query_ir
+    request = INSURANCE_SAMPLE.model_copy(
+        update={"question": "2018년 9월 청구 건수는?"}
+    )
+    detailed_ir = _resolve_wire(Mock(), separate, request).query_ir
+    assert detailed_ir == _resolve_wire(Mock(), clean, request).query_ir
     assert detailed_ir.period.start == detailed_ir.period.end == "2018-09"
     assert dto.model_dump() == separate
 
@@ -786,7 +796,7 @@ def test_month_duplicates_are_idempotent_and_match_exact_month_ir(endpoints):
         ({"start": "2018-09", "end": "2018-10"}, "end", "unused_period_field"),
         ({"month": "2018-13", "end": "2018-13"}, "month", "invalid_month"),
         ({"month": ""}, "month", "string_pattern_mismatch"),
-        ({"start": "2018-09", "year": 2018}, "year", "unused_period_field"),
+        ({"start": "2018-09", "year": 2019}, "year", "unused_period_field"),
         ({"end": "2018-09", "value": 1}, "value", "unused_period_field"),
         ({"start": "2018-09", "year": False}, "year", "int_type"),
         ({"end": "2018-09", "value": "0"}, "value", "int_type"),
@@ -837,7 +847,8 @@ def test_period_wire_fields_remain_required(missing):
         {"time_expression": {"kind": "month", "month": "2018-13"}},
         {"time_expression": {"kind": "year", "year": "2018"}},
         {"time_expression": None},
-        {"status": "BLOCK", "reason": "합성 중단"},
+        {"status": "BLOCK", "reason": ""},
+        {"status": "BLOCK", "reason": "합성 중단", "clarification": "어느 쪽인가요?"},
         {"status": "CLARIFY"},
         {"clarify_options": ["사고월"]},
         {"needs_metric_confirmation": True},

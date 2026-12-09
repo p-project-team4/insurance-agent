@@ -1,7 +1,7 @@
 """Typed, non-executable dialogue context shared by semantic and graph adapters."""
 
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import Self
 
 from pydantic import Field
@@ -130,10 +130,27 @@ class PendingClarification(Model):
             }
         )
 
+    def invalidate(
+        self, error_types: Sequence[str], *, evidence_start: int | None = None
+    ) -> Self:
+        """Invalidate only the disputed slots on this pending checkpoint."""
+        start = (
+            len(self.exchanges) + 2
+            if evidence_start is None
+            else evidence_start
+        )
+        return self.model_copy(
+            update={
+                "conditions": self.conditions.invalidate(
+                    error_types, evidence_start=start
+                )
+            }
+        )
+
 
 # A legacy producer may only supply a question. Accept an unambiguous proposal to
 # use a named measure, role, date basis or literal period; otherwise ask for a value.
-_VALUE = r"(?:건수|지급액|합계|피보험자|피해자|사고월|지급월|[0-9]{4}년|[0-9]{1,2}월)"
+_VALUE = r"(?:건수|지급액|합계|피보험자|피해자|사고\s*발생\s*월|사고월|지급월|[0-9]{4}년|[0-9]{1,2}월)"
 _PROPOSAL = re.compile(
     _VALUE
     + r"(?:\s*기준)?(?:으?로|을|를|만|가|이)?\s*(?:조회|집계|확인)?\s*(?:할까요|볼까요|맞나요|맞습니까|인가요)\s*[?？.]?$"
@@ -155,13 +172,124 @@ _QUALIFIER = re.compile(
     r"아니(?!면)|아닌|아닙|아닐|말고|제외|빼|뺀|대신|다음\s*(?:월|해)|"
     r"(?:년|월|달|일)\s*(?:전|후|뒤|앞)(?![가-힣])|전년|전월|년\s*[초말]"
 )
+_REPLACEMENT_SEP = re.compile(
+    r"(?:이|가|은|는|을|를)?\s*(?:말고|대신|아니라|아니고|빼고|제외하고)\s+"
+)
+_SAME_YEAR_MONTH_RANGE = re.compile(
+    r"(?<![0-9])([0-9]{4})\s*년\s*([0-9]{1,2})\s*월\s*(?:부터|~|∼)\s*([0-9]{1,2})\s*월(?:\s*까지)?"
+)
+_QUARTER_RANGE = re.compile(
+    r"(?<![0-9])([0-9]{4})\s*년\s*([1-4])\s*분기(?:\s*(?:부터|~|∼)\s*([1-4])\s*분기(?:\s*까지)?)?"
+)
+_HALF_YEAR = re.compile(r"(?<![0-9])([0-9]{4})\s*년\s*(상반기|하반기)")
 _ALTERNATIVE = re.compile(r"또는|혹은|이거나|아니면")
 _METRIC_MENTION = re.compile(r"건수|몇\s*건|지급액|보험금|금액|합계")
 _CALENDAR_PREFIX = re.compile(r"(?<!\w)지난\s*$")
 _RELATIVE_PERIOD = re.compile(
     r"(?<!\w)(?:(?:최근|지난)\s*(?:(?P<months>[1-9][0-9]{0,3})\s*개월"
-    r"|(?P<years>[1-9][0-9]{0,2})\s*년|(?P<half>반년))|올해|작년|이번\s*달)"
+    r"|(?P<years>[1-9][0-9]{0,2})\s*년|(?P<half>반년))"
+    r"|올해|금년|이번\s*해|작년|지난해|이번\s*달)"
 )
+_DATE_RANGE = re.compile(
+    _DATE.pattern + r"\s*(?:부터|~|∼)\s*" + _DATE.pattern + r"(?:\s*까지)?"
+)
+_PERIOD_ATOM = re.compile(
+    rf"(?:{_SAME_YEAR_MONTH_RANGE.pattern}|{_QUARTER_RANGE.pattern}|"
+    rf"{_HALF_YEAR.pattern}|{_DATE_RANGE.pattern}|"
+    rf"{_RELATIVE_PERIOD.pattern}|{_DATE.pattern})"
+)
+_PERIOD_EXCLUSION_TAIL = re.compile(
+    r"\s*(?:은|는|이|가|을|를|도|으?로)?\s*"
+    r"(?:말고|대신|아닌|아니고|아니라|빼(?:고|면|서)?|제외(?:하고|하|된)?|해제|없이)"
+)
+_PERIOD_ALT_TAIL = re.compile(
+    r"\s*(?:은|는|이|가|을|를|도|으?로)?\s*(?:또는|혹은|아니면|이거나|[/／|])"
+)
+_PERIOD_OFFSET_TAIL = re.compile(
+    r"\s*(?:의\s*)?(?:다음\s*(?:월|달|해)|"
+    r"(?:한|두|세|[0-9]+)\s*(?:년|개월|월|달|일)\s*(?:전|후|뒤|앞)|"
+    r"(?:년|월|달|일)\s*(?:전|후|뒤|앞)(?![가-힣])|전년|전월|[초말](?![가-힣]))"
+)
+
+
+class PeriodEvidence(Model):
+    """Structured period grounding extracted from user text without a rigid allowlist."""
+
+    literal: TimeExpression | None = None
+    excluded: list[TimeExpression] = Field(default_factory=list)
+    offset_anchors: list[TimeExpression] = Field(default_factory=list)
+    has_alternative: bool = False
+    remaining_text: str = ""
+
+
+def inspect_period_evidence(
+    text: str, prior: TimeExpression | None = None
+) -> PeriodEvidence:
+    """Analyze explicit, excluded, alternative, and offset-anchored periods in user text."""
+    excluded: list[TimeExpression] = []
+    offset_anchors: list[TimeExpression] = []
+    has_alternative = False
+    strip_spans: list[tuple[int, int]] = []
+    kept_atoms: list[tuple[int, int, str]] = []
+
+    for match in _PERIOD_ATOM.finditer(text):
+        start, end = match.span()
+        atom_text = match.group(0)
+        tail = text[end:]
+        if excl := _PERIOD_EXCLUSION_TAIL.match(tail):
+            parsed = explicit_period(atom_text)
+            if parsed is not None:
+                excluded.append(parsed)
+            strip_spans.append((start, end + excl.end()))
+            continue
+        if _PERIOD_ALT_TAIL.match(tail):
+            has_alternative = True
+        if _PERIOD_OFFSET_TAIL.match(tail):
+            parsed = explicit_period(atom_text)
+            if parsed is not None:
+                offset_anchors.append(parsed)
+        kept_atoms.append((start, end, atom_text))
+
+    if strip_spans:
+        parts: list[str] = []
+        cursor = 0
+        for start, end in strip_spans:
+            parts.append(text[cursor:start])
+            parts.append(" ")
+            cursor = end
+        parts.append(text[cursor:])
+        remaining = "".join(parts)
+    else:
+        remaining = text
+
+    literal = explicit_period(text, prior)
+    if literal is None and excluded and not has_alternative and not offset_anchors:
+        literal = explicit_period(remaining, prior)
+    # If a non-period slot (e.g. role/metric/dimension) triggered _QUALIFIER in text
+    # while the single period atom itself is completely unqualified, recover that literal.
+    if (
+        literal is None
+        and not excluded
+        and not has_alternative
+        and not offset_anchors
+        and len(kept_atoms) == 1
+    ):
+        start, end, atom_text = kept_atoms[0]
+        outside = _CALENDAR_PREFIX.sub("", text[:start]) + " " + text[end:]
+        if (
+            not _DATE.search(outside)
+            and not _PERIOD_DETAIL.search(outside)
+            and not _ALTERNATIVE.search(outside)
+        ):
+            literal = explicit_period(atom_text)
+
+    return PeriodEvidence(
+        literal=literal,
+        excluded=excluded,
+        offset_anchors=offset_anchors,
+        has_alternative=has_alternative,
+        remaining_text=remaining,
+    )
 
 
 def explicit_period(
@@ -169,6 +297,10 @@ def explicit_period(
 ) -> TimeExpression | None:
     """Extract a single grounded period, never an anchor of a qualified expression."""
     if _QUALIFIER.search(text):
+        parts = _REPLACEMENT_SEP.split(text, maxsplit=1)
+        if len(parts) == 2 and parts[1].strip():
+            # Replacement after exclusion (e.g. "2019년 말고 2018년"): ground ONLY the replacement clause.
+            return explicit_period(parts[1], prior)
         return None
 
     def qualified(before: int, after: int, *, calendar: bool = False) -> bool:
@@ -195,8 +327,55 @@ def explicit_period(
             return RecentMonths(kind="recent_months", value=int(relative["years"]) * 12)
         if relative["half"]:
             return RecentMonths(kind="recent_months", value=6)
-        kind = {"올해": "this_year", "작년": "last_year"}.get(relative[0], "this_month")
+        token = re.sub(r"\s+", "", relative[0])
+        kind = {
+            "올해": "this_year",
+            "금년": "this_year",
+            "이번해": "this_year",
+            "작년": "last_year",
+            "지난해": "last_year",
+        }.get(token, "this_month")
         return RelativePeriod(kind=kind)
+
+    if sym := _SAME_YEAR_MONTH_RANGE.search(text):
+        year, start_m, end_m = int(sym[1]), int(sym[2]), int(sym[3])
+        if (
+            year
+            and 1 <= start_m <= end_m <= 12
+            and not qualified(*sym.span(), calendar=True)
+        ):
+            return MonthRange(
+                kind="range",
+                start=f"{year:04}-{start_m:02}",
+                end=f"{year:04}-{end_m:02}",
+            )
+        return None
+
+    if qm := _QUARTER_RANGE.search(text):
+        year, q_start = int(qm[1]), int(qm[2])
+        q_end = int(qm[3]) if qm[3] else q_start
+        if (
+            year
+            and 1 <= q_start <= q_end <= 4
+            and not qualified(*qm.span(), calendar=True)
+        ):
+            return MonthRange(
+                kind="range",
+                start=f"{year:04}-{(q_start - 1) * 3 + 1:02}",
+                end=f"{year:04}-{q_end * 3:02}",
+            )
+        return None
+
+    if hm := _HALF_YEAR.search(text):
+        year = int(hm[1])
+        if year and not qualified(*hm.span(), calendar=True):
+            start_m, end_m = (1, 6) if hm[2] == "상반기" else (7, 12)
+            return MonthRange(
+                kind="range",
+                start=f"{year:04}-{start_m:02}",
+                end=f"{year:04}-{end_m:02}",
+            )
+        return None
 
     matches = list(_DATE.finditer(text))
     if len(matches) == 2 and re.fullmatch(

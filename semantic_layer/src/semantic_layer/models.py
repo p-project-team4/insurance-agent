@@ -13,6 +13,10 @@ class SemanticRequest(Model):
     question: str = Field(min_length=1)
     target_id: str = Field(min_length=1)
     data_reference_month: Month = "2020-06"
+    data_start_month: Month | None = None
+    data_ranges: dict[str, tuple[Month, Month] | None] | None = Field(
+        default=None, exclude=True
+    )
     pending_clarification: PendingClarification | None = None
     previous_ir: QueryIR | None = None
     attempted_ir: QueryIR | None = None
