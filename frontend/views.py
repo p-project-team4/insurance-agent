@@ -235,11 +235,9 @@ def chart_spec(table: dict | None) -> dict | None:
     if not table or not table.get("rows") or len(table["columns"]) < 2:
         return None
     rows = table["rows"]
-    if any(_is_number(r[0]) for r in rows if r):
-        return None
     firsts = [r[0] for r in rows if r]
-    if any(is_blank(v) for v in firsts) or len(set(firsts)) != len(firsts):
-        return None  # 첫 열에 빈 값이 있거나 값이 겹치면 x축을 만들 수 없다
+    if not all(isinstance(v, str) for v in firsts) or len(set(firsts)) != len(firsts):
+        return None  # x축에는 서로 다른 문자열 항목만 사용한다
     for j in range(1, len(table["columns"])):
         values = [r[j] for r in rows if j < len(r)]
         if all(_is_number(v) or is_blank(v) for v in values) and sum(_is_number(v) for v in values) >= 2:

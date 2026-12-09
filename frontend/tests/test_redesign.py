@@ -62,6 +62,12 @@ def test_no_chart_when_first_column_has_blank():
     assert chart_spec(table) is None
 
 
+def test_no_chart_when_first_column_has_structured_cells():
+    for cell in (["대인"], {"이름": "대인"}):
+        table = {"columns": ["보험종류", "지급 건수"], "rows": [[cell, 2], ["대물", 3]]}
+        assert chart_spec(table) is None
+
+
 def test_no_chart_for_single_row_or_numbers_only():
     assert chart_spec({"columns": ["사고 건수", "청구 건수"], "rows": [[3, 4]]}) is None
     assert chart_spec({"columns": ["지급월", "지급액"], "rows": [["202404", 1200]]}) is None
