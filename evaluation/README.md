@@ -35,6 +35,7 @@ pip install -e ../agent          # 전처리, 테이블 생성, 적재 코드
 pip install -e ".[db,dev]"
 (cd ../agent && docker compose up -d)   # agent/.env가 있어야 한다 (agent/README.md 참고)
 python -m eval_harness.prepare_db       # 테이블이 없으면 만들고, 비어 있으면 사례 데이터를 넣는다
+                                        # 끝에 B0 실행 조건에 맞는지도 알려 준다
 python -m eval_harness.gold questions/eval-v1.yaml   # 정답 확인 15/15
 ```
 
@@ -49,24 +50,70 @@ python -m eval_harness.gold questions/eval-v1.yaml   # 정답 확인 15/15
   `--replace`로 다시 만든다.
 - `scenarios.py`와 agent의 코드는 불러다 쓰기만 한다.
 
-## 평가 실행 (B1, B2)
+## 평가 실행 (B0, B1, B2)
 
-백엔드 그래프를 프로세스 안에서 직접 부른다. 해석기는 Claude, 엔진은 실제 엔진과 평가용 DB다.
-B1은 Judge를 끄고(`QUERY_SERVICE_JUDGE=off`), B2는 켠다(`claude`). 나머지 설정은 같다.
+세 시스템이 같은 Claude 모델을 쓴다.
+
+| 시스템 | 내용 |
+|---|---|
+| B0 | Claude가 테이블 정의만 보고 SQL을 직접 쓴다. 그 SQL을 읽기 전용 실행기로 실행한다 |
+| B1 | 백엔드 그래프. 해석기는 Claude, 엔진은 실제 엔진. Judge를 끈다 (`QUERY_SERVICE_JUDGE=off`) |
+| B2 | B1에서 Judge를 켠다 (`QUERY_SERVICE_JUDGE=claude`). 나머지 설정은 같다 |
 
 ```bash
 pip install -e ../backend -e ../agent -e "../semantic_layer[claude]"   # -e는 패키지마다 붙인다
 read -s ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY     # 키는 화면이나 파일에 남기지 않는다
 python -m eval_harness.cli --systems B1 --repeats 1 --only a06 a07 c01   # 먼저 조금만 돌려 본다
 python -m eval_harness.cli                                               # B1, B2를 질문마다 3번씩
+python -m eval_harness.cli --systems B0 B1 B2                            # B0까지 세 시스템을 비교
 ```
 
-- 실행 수는 시스템 수 × 질문 수 × 반복 횟수다. 전체(2 × 30 × 3)는 180번이다.
+- B0는 `--systems`에 직접 적을 때만 실행한다. B0는 테이블 정의를 Claude로 보내고 Claude가 쓴
+  SQL을 실행하므로, 아래 "B0를 실행하는 조건"에 맞는지 먼저 확인한다. 맞지 않으면 어떤 시스템도
+  실행하지 않고 멈춘다 (Claude를 부르기 전이다). B1, B2만 실행할 때는 이 확인이 없다.
+- 실행 수는 시스템 수 × 질문 수 × 반복 횟수다. 세 시스템 전체(3 × 30 × 3)는 270번이다.
 - 화면에 실행별 판정과 표가 나오고, `results/`에 표(.md)와 원자료(.json)가 남는다.
   `results/`는 git에 올리지 않는다. 정리한 표만 `docs/experiments/`에 올린다.
 - 표는 전체와 `정의 필요` 질문을 뺀 것 두 가지로 나온다. 맞지 않은 실행은 시스템과 질문별로
   따로 적힌다.
-- 원자료에는 실행마다 지나간 노드, 재해석 횟수와 사유, Judge 판정이 들어 있다.
+- 원자료에는 실행마다 지나간 노드, 재해석 횟수와 사유, Judge 판정이 들어 있다 (B1, B2).
+  B0는 쓴 SQL, 토큰 수, SQL에 `:target`을 썼는지(`uses_target`)가 들어 있다.
+
+### B0가 받는 것과 받지 않는 것
+
+| | 내용 |
+|---|---|
+| 받는 것 | 질문, 테이블 정의(`agent/sql/001_insurance_tables.sql`, `docs/erd.md` 그대로), 상태 네 가지의 뜻, 데이터 기간, 조회가 허용된 대상자는 한 명이라는 것 |
+| 받지 않는 것 | 시맨틱 레이어의 지표 정의와 해석 규칙, 조사 대상자 번호, 조회 결과 |
+
+- 대상자 번호는 Claude로 보내지 않는다. B0는 SQL에 `:target`이라고 쓰고, 실행할 때 값이 들어간다.
+- B0가 쓴 SQL은 agent의 읽기 전용 실행기로 실행한다 (읽기 전용 계정, READ ONLY 트랜잭션,
+  시간 제한 30초, 행 수 상한 10000). SQL이 실패하면 그 실행은 오류로 기록한다.
+- SQL 앞에 붙은 주석(`--`, `/* */`)은 떼고 검사하고, 뗀 SQL을 실행한다. SELECT나 WITH로 시작하지
+  않거나 문장이 여러 개면 실행하지 않고 오류로 기록한다.
+- B0에는 대상자 조건을 강제하는 장치가 없다. 원자료의 `uses_target`은 SQL에 `:target` 자리가
+  있는지만 본 값이다. `false`면 대상자 번호가 들어가지 않은 SQL이다. `true`여도 `:target`을
+  대상자 조건으로 맞게 썼는지는 확인하지 않는다.
+- B0는 평가 하네스 안에서만 실행한다. 조사 API(백엔드)에는 연결하지 않는다.
+
+### B0를 실행하는 조건
+
+B0가 쓴 SQL은 계정이 읽을 수 있는 것을 무엇이든 읽을 수 있고, 조회 결과는 결과 파일에 남는다.
+그래서 B0를 만들 때 "이 계정으로 닿을 수 있는 것이 가상 사례 데이터뿐인지" 확인한다. 하나라도
+맞지 않으면 Claude를 부르기 전에 멈추고 이유를 알려 준다.
+
+| 확인 | 조건 |
+|---|---|
+| 계정 | 슈퍼유저가 아니다. 다른 역할에 속하지 않는다. 쓰기 권한이 없다 |
+| DB에 있는 것 | 사례 테이블 10개만 있다. 다른 테이블·뷰, 정의에 없는 열, 사용자 정의 함수가 없다 (시스템 스키마 제외) |
+| 내용 | 사례 테이블 10개의 내용이 `scenarios.py`로 만든 사례 데이터와 값까지 같다 |
+| 연결 | SQL을 실행하는 연결마다 서버·DB·계정이 위에서 확인한 것과 같고, 위의 세 조건(계정, DB에 있는 것, 내용)이 그 연결에서도 맞다. 하나라도 다르면 그 뒤로는 Claude를 부르지 않고 남은 실행을 오류로 끝낸다 |
+
+- "읽을 권한이 있는 것"이 아니라 "DB에 있는 것" 전부를 본다. 평가용 DB에는 사례 테이블만 둔다.
+- `python -m eval_harness.prepare_db`가 끝에 이 조건에 맞는지 알려 준다 (Claude를 부르지 않는다).
+- 확인 코드는 `eval_harness.prepare_db`의 `boundary_problems`, `verified_connect`다.
+- 확인하지 않는 것: 서버의 다른 데이터베이스(SQL 한 문장으로는 다른 데이터베이스를 읽을 수
+  없다), 시스템 카탈로그(`pg_catalog`).
 
 ## 질문 파일
 

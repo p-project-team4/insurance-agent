@@ -141,3 +141,57 @@ def test_follow_ups_whose_earlier_question_was_not_answered_are_listed() -> None
     assert "앞 질문" not in build_report(
         [r for r in results if r.score.system == "B1"], [follow_up]
     )
+
+
+def test_problem_lines_show_the_kind_of_error() -> None:
+    # B0가 쓴 SQL이 실패하면 오류 종류가 같이 보여야 원인을 바로 알 수 있다.
+    failing = FixedSystem("B0", {"얼마야?": Outcome(status="ERROR", detail={"error": "SqlFailed"})})
+    lines = problem_lines(run([failing], [Q_ANSWER], repeats=2, run_id="t1"))
+    assert lines == ["- B0 a01 (기대 ANSWER): 2번 중 error(ERROR: SqlFailed) 2번"]
+
+
+def test_every_system_name_can_be_chosen() -> None:
+    from eval_harness.cli import SYSTEMS
+
+    assert SYSTEMS == ("B0", "B1", "B2")
+
+
+def test_main_shows_why_b0_was_not_run_on_another_db(monkeypatch, capsys, tmp_path) -> None:
+    # 다른 설정 오류는 종류만 보여 주지만, 이 경우는 무엇을 해야 하는지 안내문을 그대로 보여 준다.
+    from eval_harness import cli
+    from eval_harness.prepare_db import NotScenarioData
+
+    def refuse(name: str, model: str):
+        raise NotScenarioData("사례 데이터와 다릅니다. prepare_db를 먼저 실행하세요.")
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(cli, "_dotenv", lambda path: {})
+    monkeypatch.setattr(cli, "build_system", refuse)
+
+    assert cli.main(["--systems", "B0", "--out", str(tmp_path)]) == 2
+    assert "error: 사례 데이터와 다릅니다. prepare_db를 먼저 실행하세요." in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_b0_runs_only_when_it_is_named(monkeypatch, tmp_path) -> None:
+    # B0는 테이블 정의를 Claude로 보내고 평가용 DB 조건을 따로 확인한다. 직접 적을 때만 만든다.
+    # 그래서 B0의 확인이 B1, B2만 실행하는 사람을 막지 않는다.
+    from eval_harness import cli
+
+    built: list[str] = []
+
+    def stop_after_recording(name: str, model: str):
+        built.append(name)
+        if name == "B2":
+            raise RuntimeError("여기서 멈춘다 (시스템을 실제로 만들지 않는다)")
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(cli, "_dotenv", lambda path: {})
+    monkeypatch.setattr(cli, "build_system", stop_after_recording)
+
+    assert cli.main(["--out", str(tmp_path)]) == 2
+    assert built == ["B1", "B2"]
+
+    built.clear()
+    assert cli.main(["--systems", "B0", "B1", "B2", "--out", str(tmp_path)]) == 2
+    assert built == ["B0", "B1", "B2"]

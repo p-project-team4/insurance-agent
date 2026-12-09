@@ -26,6 +26,12 @@ db = [
 systems = [
     "query_service>=0.1.0",
 ]
+# B0 실행. Claude SDK 버전은 semantic_layer의 claude extra와 같은 것을 쓴다.
+b0 = [
+    "anthropic>=2.15",
+    "psycopg[binary]>=3",
+    "nl2sql_core>=0.1.0",
+]
 dev = [
     "pytest",
     "ruff",
