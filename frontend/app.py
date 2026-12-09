@@ -11,7 +11,6 @@ from html import escape
 import altair as alt
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 
 from client import API_URL, QUESTION_MAX_LEN, ask, new_session_id
 from mock_data import example_questions, is_valid_target
@@ -35,7 +34,7 @@ from views import (
     timeline_events,
     timeline_legend,
 )
-from workbench import render_header, render_history, render_pipeline, render_query_basis
+from workbench import STATUS_KO, render_header, render_history, render_pipeline, render_query_basis
 
 st.set_page_config(page_title="보험 조사 지원", page_icon="🔎", layout="wide")
 st.markdown(CSS, unsafe_allow_html=True)  # 업무 시스템 스타일 (theme.py)
@@ -57,6 +56,7 @@ def reset():
     st.session_state.pending = None  # 버튼으로 들어온 질문
     clear_report()  # 회신 보고서 초안도 새 조사와 함께 비움
     st.session_state.pop("request_no", None)  # 요청 번호도 새 조사와 함께 비움
+    st.session_state.pop("_request_no_input", None)
 
 
 if "session_id" not in st.session_state:
@@ -329,25 +329,6 @@ def render_evidence(resp: dict, qno: str, question: str):
 
 
 # ---------------- 본문 ----------------
-LEDGER_END = "ledger-end"  # 질의 카드 목록 끝 표시. 새 답변이 오면 여기까지 스크롤한다
-
-# 카드 목록은 높이가 정해진 상자 안에서 스크롤된다. 채팅 말풍선과 달리 카드는 Streamlit이 자동으로
-# 내려 주지 않아서, 새 답변이 생긴 실행에서만 상자를 맨 아래로 내린다 (근거 보기 등 다른 버튼에선 그대로).
-_SCROLL_TO_END = f"""<script>
-const end = window.parent.document.getElementById("{LEDGER_END}");
-let box = end && end.parentElement;
-while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) {{
-  box = box.parentElement;
-}}
-if (box) box.scrollTop = box.scrollHeight;
-</script>"""
-
-
-def scroll_ledger_if_new(count: int) -> None:
-    """응답 수가 지난 실행보다 늘었을 때만 카드 목록을 맨 아래로 내린다."""
-    if count > st.session_state.get("_ledger_seen", 0):
-        components.html(f"<!-- {count} -->{_SCROLL_TO_END}", height=0)
-    st.session_state._ledger_seen = count
 
 
 def qa_pairs() -> list[tuple[int, str | None, dict]]:
@@ -370,46 +351,92 @@ if question:
     send(question)
 
 n_report = len(st.session_state.get("report_items", []))
-render_header(st.session_state.target, st.session_state.session_id, st.session_state.messages, n_report,
-              is_mock=not API_URL)
+# 화면 구성 (Claude 앱처럼): 고정 헤더 / 가운데 질의 카드 / 오른쪽 근거 패널(열면 가운데를 밀어냄, 닫으면 전체 폭)
+PANEL_TABS = ["근거 검증", "회신 초안", "조회 이력"]
+st.session_state.setdefault("drawer_open", False)
+st.session_state.setdefault("panel_tab", PANEL_TABS[0])
+
+
+def open_panel(tab: str | None = None):
+    st.session_state.drawer_open = True
+    if tab:
+        st.session_state.panel_tab = tab
+
+
+def close_panel():
+    st.session_state.drawer_open = False
+
+
+# 보고서에 담으면 짧게 알림 (담은 개수가 늘었을 때만)
+if n_report > st.session_state.get("_report_seen", 0):
+    st.toast(f"회신 초안에 담았습니다 ({n_report}건)")
+st.session_state._report_seen = n_report
+
+with st.container(key="hdr"):
+    render_header(st.session_state.target, st.session_state.session_id, st.session_state.messages, n_report,
+                  is_mock=not API_URL)
+    t1, t2, t3 = st.columns([8, 2, 2], vertical_alignment="center")
+    t1.markdown(section("질의 및 조회 원장"), unsafe_allow_html=True)
+    t2.button(f"회신 초안 ({n_report})", on_click=open_panel, args=("회신 초안",), width="stretch", key="hdr_report")
+    if st.session_state.drawer_open:
+        t3.button("근거 패널 닫기 ✕", on_click=close_panel, width="stretch", key="drawer_btn")
+    else:
+        t3.button("◂ 근거 패널 열기", on_click=open_panel, width="stretch", key="drawer_btn")
 pairs = qa_pairs()
-chat_col, ev_col = st.columns([3, 2], gap="large")
+if st.session_state.drawer_open:
+    chat_col, ev_col = st.columns([3, 2], gap="large")
+else:
+    chat_col, ev_col = st.container(), None
+
+
+def render_card(n: int, i: int, q: str | None, m: dict, is_last: bool) -> None:
+    resp = m["resp"]
+    head, btns = st.columns([11, 9], vertical_alignment="center")
+    title = card_question(q, resp["status"])
+    masked = " masked" if resp["status"] == "BLOCK" else ""
+    head.markdown(f'<div class="qhead"><span class="qid">Q-{n:02d}</span>{chip(resp["status"])}'
+                  f'<span class="qtitle{masked}">{escape(title)}</span></div>', unsafe_allow_html=True)
+    with btns:
+        b1, b2 = st.columns(2)
+        if st.session_state.selected == i and st.session_state.drawer_open:
+            b1.button("근거 검수중", key=f"ev_{i}", type="primary", width="stretch")
+        elif b1.button("근거 보기", key=f"ev_{i}", width="stretch"):
+            st.session_state.selected = i
+            open_panel("근거 검증")
+            st.rerun()
+        with b2:
+            render_add_to_report(asked_until(i), resp, st.session_state.target, key=str(i))
+    render_assistant(i, resp, is_last=is_last)
+    if is_last:
+        render_next_questions(asked_until(i), resp, st.session_state.target,
+                              on_pick=pick_question, key=str(i), disabled=not target_ok)
+    st.markdown(f'<div class="qfoot"><span>시각 {escape(m.get("at", ""))}</span>'
+                f'<span>요청 ID {escape(resp.get("request_id") or "-")}</span></div>', unsafe_allow_html=True)
+
 
 with chat_col:
-    st.markdown(section("질의 및 조회 원장"), unsafe_allow_html=True)
-    box = st.container(height=760, border=False)  # 카드는 이 안에서 스크롤, 근거 패널은 그대로 보이게
+    box = st.container(key="ledger")
     if not pairs:
-        box.write("왼쪽에서 예시 질문을 누르거나 아래 입력창에 질문하세요.")
+        box.info("**시작하기** · 왼쪽 '자주 쓰는 조회'에서 S1~S6 질문을 누르거나, 아래 입력창에 질문하세요 "
+                 f"(예: {example_target} 최근 사고 몇 건이야?). 카드의 '근거 보기'를 누르면 오른쪽에 해석·검증 근거가 열립니다.")
     for n, (i, q, m) in enumerate(pairs, start=1):
-        resp = m["resp"]
         is_last = n == len(pairs)
-        with box.container(border=True):
-            head, btns = st.columns([11, 9], vertical_alignment="center")
-            title = card_question(q, resp["status"])
-            masked = " masked" if resp["status"] == "BLOCK" else ""
-            head.markdown(f'<div class="qhead"><span class="qid">Q-{n:02d}</span>{chip(resp["status"])}'
-                          f'<span class="qtitle{masked}">{escape(title)}</span></div>', unsafe_allow_html=True)
-            with btns:
-                b1, b2 = st.columns(2)
-                if st.session_state.selected == i:
-                    b1.button("근거 검수중", key=f"ev_{i}", type="primary", width="stretch")
-                elif b1.button("근거 보기", key=f"ev_{i}", width="stretch"):
-                    st.session_state.selected = i
-                    st.rerun()
-                with b2:
-                    render_add_to_report(asked_until(i), resp, st.session_state.target, key=str(i))
-            render_assistant(i, resp, is_last=is_last)
-            if is_last:
-                render_next_questions(asked_until(i), resp, st.session_state.target,
-                                      on_pick=pick_question, key=str(i), disabled=not target_ok)
-            st.markdown(f'<div class="qfoot"><span>시각 {escape(m.get("at", ""))}</span>'
-                        f'<span>요청 ID {escape(resp.get("request_id") or "-")}</span></div>', unsafe_allow_html=True)
-    box.markdown(f'<div id="{LEDGER_END}"></div>', unsafe_allow_html=True)
-    scroll_ledger_if_new(len(pairs))
+        is_sel = st.session_state.drawer_open and st.session_state.selected == i
+        if is_last or is_sel:  # 최신 카드와 근거를 보고 있는 카드만 펼친다
+            with box.container(border=True, key="card_sel" if is_sel else f"card_{i}"):
+                render_card(n, i, q, m, is_last)
+        else:  # 지난 카드는 한 줄로 접어 둔다
+            st_ko = STATUS_KO.get(m["resp"]["status"], m["resp"]["status"])
+            with box.expander(f"Q-{n:02d} · {st_ko} · {card_question(q, m['resp']['status'])}"):
+                render_card(n, i, q, m, is_last)
 
-with ev_col:
-    tab_ev, tab_report, tab_log = st.tabs(["근거 검증", f"회신 초안 ({n_report})", "조회 이력"])
-    with tab_ev:
+if ev_col is not None:
+  with ev_col, st.container(border=False, key="evpanel"):  # 근거 패널: 헤더 아래 고정, 안에서 따로 스크롤
+    c1, c2 = st.columns([6, 1], vertical_alignment="center")
+    c1.segmented_control("패널", PANEL_TABS, key="panel_tab", label_visibility="collapsed")
+    c2.button("✕", on_click=close_panel, key="panel_close", help="근거 패널 닫기", width="stretch")
+    tab = st.session_state.panel_tab or PANEL_TABS[0]
+    if tab == "근거 검증":
         sel = st.session_state.selected
         if sel is None:
             st.caption("질의 카드에서 '근거 보기'를 누르면 처리 과정, 해석 조건, 조회 범위, 검증 결과가 표시됩니다.")
@@ -417,9 +444,9 @@ with ev_col:
             no, text = next(((f"Q-{n:02d}", card_question(q, m["resp"]["status"]))
                              for n, (i, q, m) in enumerate(pairs, 1) if i == sel), ("", ""))
             render_evidence(st.session_state.messages[sel]["resp"], no, text)
-    with tab_report:
+    elif tab == "회신 초안":
         render_report_panel(st.session_state.target, st.session_state.session_id)
-    with tab_log:
+    else:
         render_history(st.session_state.messages, on_select=select_answer)
 
 # 버튼(예시 질문, 재질문 선택지)으로 들어온 질문은 다음 실행에서 처리
