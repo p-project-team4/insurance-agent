@@ -329,17 +329,13 @@ def render_evidence(resp: dict, qno: str, question: str):
 
 
 # ---------------- 본문 ----------------
-LEDGER_END = "ledger-end"  # 질의 카드 목록 끝 표시. 새 답변이 오면 여기까지 스크롤한다
-
-# 카드 목록은 높이가 정해진 상자 안에서 스크롤된다. 채팅 말풍선과 달리 카드는 Streamlit이 자동으로
-# 내려 주지 않아서, 새 답변이 생긴 실행에서만 상자를 맨 아래로 내린다 (근거 보기 등 다른 버튼에선 그대로).
-_SCROLL_TO_END = f"""<script>
-const end = window.parent.document.getElementById("{LEDGER_END}");
-let box = end && end.parentElement;
-while (box && !(box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY))) {{
-  box = box.parentElement;
-}}
-if (box) box.scrollTop = box.scrollHeight;
+# 카드 목록은 높이가 정해진 상자(key="ledger") 안에서 스크롤된다. 채팅 말풍선과 달리 카드는 Streamlit이 자동으로
+# 내려 주지 않아서, 새 답변이 생긴 실행에서만 그 상자를 맨 아래로 내린다 (근거 보기 등 다른 버튼에선 그대로).
+# 페이지 전체는 건드리지 않는다.
+_SCROLL_TO_END = """<script>
+const box = window.parent.document.querySelector(".st-key-ledger");
+const down = () => { if (box) box.scrollTop = box.scrollHeight; };
+down(); setTimeout(down, 400);  // 표·차트가 늦게 그려져 높이가 늘어나는 경우까지
 </script>"""
 
 
@@ -377,7 +373,7 @@ chat_col, ev_col = st.columns([3, 2], gap="large")
 
 with chat_col:
     st.markdown(section("질의 및 조회 원장"), unsafe_allow_html=True)
-    box = st.container(height=760, border=False)  # 카드는 이 안에서 스크롤, 근거 패널은 그대로 보이게
+    box = st.container(height=760, border=False, key="ledger")  # 카드는 이 안에서 스크롤 (높이는 theme.py가 화면에 맞춤)
     if not pairs:
         box.write("왼쪽에서 예시 질문을 누르거나 아래 입력창에 질문하세요.")
     for n, (i, q, m) in enumerate(pairs, start=1):
@@ -404,10 +400,11 @@ with chat_col:
                                       on_pick=pick_question, key=str(i), disabled=not target_ok)
             st.markdown(f'<div class="qfoot"><span>시각 {escape(m.get("at", ""))}</span>'
                         f'<span>요청 ID {escape(resp.get("request_id") or "-")}</span></div>', unsafe_allow_html=True)
-    box.markdown(f'<div id="{LEDGER_END}"></div>', unsafe_allow_html=True)
     scroll_ledger_if_new(len(pairs))
 
-with ev_col:
+# 근거 패널도 높이를 고정해, 패널이 길어져도 페이지가 화면보다 커지지 않게 한다
+# (입력창이 있으면 Streamlit이 페이지를 맨 아래로 붙여서, 페이지가 길면 카드 목록이 위로 밀려 올라간다)
+with ev_col, st.container(height=760, border=False, key="evpanel"):
     tab_ev, tab_report, tab_log = st.tabs(["근거 검증", f"회신 초안 ({n_report})", "조회 이력"])
     with tab_ev:
         sel = st.session_state.selected

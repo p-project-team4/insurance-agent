@@ -24,6 +24,12 @@ CSS = f"""
 <style>
 :root {{ --navy:{NAVY}; --line:#d5dbe5; --muted:#667085; }}
 .block-container {{ padding-top: 3rem; padding-bottom: 1rem; max-width: 100%; }}
+/* 카드 목록·근거 패널 높이를 화면에 맞춘다. 페이지가 화면보다 길면 입력창 때문에 Streamlit이
+   페이지를 맨 아래로 붙여서 카드가 위로 밀려 올라간다. 360px = 상단 바·제목·입력창 자리 */
+.st-key-ledger, .st-key-evpanel,
+[data-testid="stLayoutWrapper"]:has(> .st-key-ledger),
+[data-testid="stLayoutWrapper"]:has(> .st-key-evpanel) {{
+  height: calc(100vh - 360px) !important; min-height: 320px !important; flex: 0 0 auto !important; }}
 section[data-testid="stSidebar"] {{ background: var(--navy); }}
 section[data-testid="stSidebar"] * {{ color: #ffffff !important; }}
 section[data-testid="stSidebar"] input {{ color: #0b1f44 !important; background: #ffffff !important; }}
