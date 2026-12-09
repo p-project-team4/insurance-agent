@@ -320,7 +320,7 @@ def b0_system(
     낸다 (조건은 eval_harness.prepare_db.boundary_problems). mock_data_only는 부르는 쪽이 주는
     값이라서 그것만으로는 어떤 DB에 연결됐는지 알 수 없다. B0가 쓴 SQL은 계정이 읽을 수 있는
     것을 무엇이든 읽을 수 있고 조회 결과가 결과 파일에 남으므로, 계정으로 닿을 수 있는 것이 가상
-    사례 데이터뿐일 때만 실행한다. SQL을 실행하는 연결도 확인한 것과 같은 곳인지 매번 본다.
+    사례 데이터뿐일 때만 실행한다. SQL을 실행하는 연결마다 같은 조건을 다시 확인한다.
     executor를 직접 넘기면 확인하지 않는다 (테스트용).
     """
     if mock_data_only is not True:

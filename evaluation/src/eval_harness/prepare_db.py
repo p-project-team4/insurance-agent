@@ -287,8 +287,15 @@ def verified_connect(connect: Callable[[], Any]) -> Callable[[], Any]:
     """connect로 붙는 곳이 B0 실행 조건에 맞는지 확인하고, 그곳에만 붙는 connect를 돌려준다.
 
     조건에 맞지 않으면 NotScenarioData를 낸다 (Claude를 부르기 전이다). 돌려준 함수는 연결을 열
-    때마다 서버·DB·계정이 확인한 것과 같은지 보고, 다르면 연결을 닫고 NotScenarioData를 낸다.
-    확인에 쓴 연결과 SQL을 실행하는 연결이 같은 connect에서 나오고, 같은 곳인지도 매번 본다.
+    때마다 아래 둘을 그 연결로 다시 확인하고, 하나라도 맞지 않으면 연결을 닫고 NotScenarioData를
+    낸다.
+
+    1. 서버·DB·계정이 처음 확인한 것과 같다 (db_identity).
+    2. 실행 조건이 지금도 맞다 (boundary_problems: 계정, DB에 있는 것, 사례 테이블의 내용).
+
+    2를 처음 한 번만 보면, 그 뒤에 다른 계정이 같은 DB에 다른 데이터를 넣거나 테이블·권한을
+    바꿔도 서버·DB·계정은 그대로라서 알 수 없다. 확인에 드는 시간은 사례 데이터가 수백 행이라
+    짧다. 확인을 마치고 실행기가 조회를 시작하기까지의 짧은 사이에 바뀌는 것은 막지 못한다.
     """
     conn = connect()
     try:
@@ -303,6 +310,7 @@ def verified_connect(connect: Callable[[], Any]) -> Callable[[], Any]:
         conn = connect()
         try:
             same = db_identity(conn) == checked
+            problems = boundary_problems(conn) if same else []
             conn.rollback()  # 확인하느라 시작된 트랜잭션을 끝낸다. 실행기가 새로 시작한다.
         except BaseException:
             conn.close()
@@ -312,6 +320,12 @@ def verified_connect(connect: Callable[[], Any]) -> Callable[[], Any]:
             raise NotScenarioData(
                 "SQL을 실행하려는 연결이 실행 전에 확인한 DB·계정과 달라서 B0를 멈춥니다. "
                 "평가 도중에 DB를 다시 띄웠거나 접속 정보가 바뀌었는지 확인하세요."
+            )
+        if problems:
+            conn.close()
+            raise NotScenarioData(
+                "평가 도중에 DB가 실행 전에 확인한 상태에서 바뀌어서 B0를 멈춥니다.\n"
+                + refusal(problems)
             )
         return conn
 

@@ -330,6 +330,59 @@ def test_b0_runs_sql_only_on_connections_to_the_checked_db(monkeypatch) -> None:
     assert opened[2].closed
 
 
+def test_b0_rechecks_the_db_on_every_connection(monkeypatch) -> None:
+    # 처음 확인을 통과한 뒤에 같은 DB의 내용이 바뀌면 서버·DB·계정은 그대로다. 연결마다 조건을
+    # 다시 확인해서, 바뀐 뒤에 연 연결로는 SQL을 실행하지 않는다 (#65 리뷰).
+    executor_module = pytest.importorskip("nl2sql_core.engine.executor")
+    from eval_harness import prepare_db
+
+    class RecordingExecutor:
+        def __init__(self, connect, **options) -> None:
+            self.connect = connect
+
+    monkeypatch.setattr(executor_module, "PostgresExecutor", RecordingExecutor)
+    opened = _fake_db_check(monkeypatch, problems=[])
+    changed = "사례 테이블의 내용이 사례 데이터와 다릅니다."
+    checked: list[_FakeConnection] = []
+
+    def boundary_problems(conn):
+        checked.append(conn)
+        return [changed] if len(checked) == 3 else []  # 세 번째 연결을 열기 전에 내용이 바뀌었다
+
+    monkeypatch.setattr(prepare_db, "boundary_problems", boundary_problems)
+
+    system = b0_system(model="test-model", mock_data_only=True, client=FakeClient())
+    first = system.executor.connect()
+
+    assert checked == [opened[0], first]  # 처음 확인한 연결과 SQL을 실행할 연결 둘 다 확인했다
+    assert first.rolled_back and not first.closed
+    with pytest.raises(NotScenarioData, match="내용이 사례 데이터와 다릅니다") as refused:
+        system.executor.connect()
+    assert "평가 도중에" in str(refused.value)
+    assert checked[2] is opened[2] and opened[2].closed
+
+
+def test_b0_does_not_check_the_content_of_another_db(monkeypatch) -> None:
+    # 다른 곳에 붙은 연결에서는 내용을 읽지 않고 바로 멈춘다.
+    executor_module = pytest.importorskip("nl2sql_core.engine.executor")
+    from eval_harness import prepare_db
+
+    class RecordingExecutor:
+        def __init__(self, connect, **options) -> None:
+            self.connect = connect
+
+    monkeypatch.setattr(executor_module, "PostgresExecutor", RecordingExecutor)
+    opened = _fake_db_check(monkeypatch, problems=[], identities=["평가용 DB", "다른 DB"])
+    checked: list[_FakeConnection] = []
+    monkeypatch.setattr(prepare_db, "boundary_problems", lambda conn: checked.append(conn) or [])
+
+    system = b0_system(model="test-model", mock_data_only=True, client=FakeClient())
+    with pytest.raises(NotScenarioData, match="확인한 DB"):
+        system.executor.connect()
+
+    assert checked == [opened[0]] and opened[1].closed
+
+
 def test_b0_stops_calling_claude_once_the_db_is_not_the_checked_one() -> None:
     # 실행 도중에 연결이 확인한 DB가 아니게 되면, 남은 질문은 Claude를 부르지 않고 오류로 끝낸다.
     from eval_harness import Question, run
