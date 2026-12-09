@@ -25,7 +25,8 @@
    - IR의 지표가 모두 카탈로그에서 기간 기준을 하나만 허용하고, IR이 그 기준을 쓴다.
    - IR의 기간 값이 질문과 같다는 것을 코드로 확인했다: 질문에 적힌 기간(예: "2018년 9월")과
      IR의 시작·종료월이 같거나, 질문에 기간이 없고 previous_ir의 기간을 그대로 이어받았다.
-     확인할 수 없는 표현(작년, 최근 등)이면 바꾸지 않는다.
+     확인할 수 없는 표현(작년, 최근, 2018-10 등)이 있거나, 읽은 기간 말고도 숫자나 기간을
+     가리키는 말이 문장에 남아 있으면 바꾸지 않는다.
    - 질문에 청구를 접수한 때를 가리키는 표현(접수, 청구한 등)이나 기준을 밝히는 표현이 없다.
    근거: Judge는 "N월 보험금 청구는 몇 건이야?"를 청구 접수월로 읽고 막는다 (10번 중 4~5번).
    청구 건수는 사고발생월만 기준으로 쓸 수 있어서 재해석해도 다른 IR이 나올 수 없다.
@@ -63,12 +64,22 @@ GROUP_BY_MESSAGE = (
 GROUP_BY_REQUEST = re.compile(r"별|그룹|구분|단위|묶|나눠|나누|마다|추이|매월|매달|월간|비교")
 # 청구를 접수한 때나 기간 기준을 사용자가 직접 밝힌 표현. 있으면 기준을 대신 정하지 않는다.
 STATED_BASIS = re.compile(r"접수|청구한|청구된|청구일|신청|기준|사고월|지급월|계약월")
-_RANGE = re.compile(r"(\d{4})년\s*(\d{1,2})월\s*부터\s*(?:(\d{4})년\s*)?(\d{1,2})월\s*까지")
-_YEAR = re.compile(r"(\d{4})년")
-_MONTH = re.compile(r"(\d{1,2})월")
-_YEAR_MONTH = re.compile(r"(\d{4})년\s*(\d{1,2})월")
-_RELATIVE = re.compile(
-    r"작년|올해|내년|전년|지난|최근|이번|저번|분기|반기|부터|까지|동안|이후|이전"
+_RANGE = re.compile(r"(?<!\d)(\d{4})년\s*(\d{1,2})월\s*부터\s*(?:(\d{4})년\s*)?(\d{1,2})월\s*까지")
+_YEAR_MONTH = re.compile(r"(?<!\d)(\d{4})년\s*(\d{1,2})월")
+_YEAR = re.compile(r"(?<!\d)(\d{4})년")
+# 읽은 기간 표현 하나를 뺀 나머지 문장에 이것이 있으면, 기간을 코드로 확인하지 못한 것이다.
+# - 숫자: 읽지 못한 날짜 표기(2018-10, 2018.10, 18년, 15일)와 기간 길이(3개월, 2주)는 모두
+#   숫자를 쓴다. 표기를 하나씩 나열하지 않고 숫자가 남아 있으면 확인하지 못한 것으로 본다.
+# - 낱말: 기간을 가리키거나 좁히거나 빼는 표현. 시맨틱 레이어가 같은 목적으로 쓰는 목록
+#   (semantic_layer.clarification의 _PERIOD_DETAIL, _QUALIFIER)에 낱말 몇 개를 더했다.
+# 목록이 넓을수록 규칙이 판정을 덜 바꾸므로, 넓히는 쪽이 틀린 기간을 통과시키지 않는 쪽이다.
+_UNREAD_TIME = re.compile(
+    r"\d|[~∼]"
+    r"|작년|올해|내년|전년|금년|당해|지난|최근|이번|저번|다음|어제|오늘|그제|내일"
+    r"|전월|당월|금월|이달|분기|반기|반년|연초|연말|개월|(?:한|두|세|네|몇)\s*(?:달|해|주)"
+    r"|하루|며칠|일주일|보름|부터|까지|동안|이후|이전|이래|전후"
+    r"|마지막|처음|첫|초순|상순|중순|하순|(?<![가-힣])[초말](?![가-힣])"
+    r"|아니|아닌|말고|제외|빼|뺀|대신"
 )
 NO_PERIOD = "none"  # 질문에 기간 표현이 없다
 
@@ -76,29 +87,30 @@ NO_PERIOD = "none"  # 질문에 기간 표현이 없다
 def stated_period(text: str) -> tuple[str, str] | str | None:
     """질문에 적힌 기간을 (시작월, 종료월)로 읽는다. 연도 하나, 연·월 하나, "…부터 …까지"만 읽는다.
 
-    기간 표현이 없으면 NO_PERIOD, 읽을 수 없는 표현(작년, 분기, 연도가 둘 이상 등)이면 None이다.
-    None이면 호출한 쪽이 아무것도 바꾸지 않는다.
+    기간 표현이 없으면 NO_PERIOD, 읽을 수 없는 표현(작년, 분기, 2018-10, 연도가 둘 이상 등)이
+    있으면 None이다. None이면 호출한 쪽이 아무것도 바꾸지 않는다.
+
+    읽은 표현 하나를 뺀 나머지 문장에 숫자나 기간 낱말(_UNREAD_TIME)이 남아 있으면 None이다.
+    "2018년 7월부터 12월까지 중 최근 3개월"처럼 읽은 범위를 좁히는 말이 뒤따르거나, "2018-10"
+    처럼 읽지 못하는 표기만 있을 때 범위 전체나 "기간 없음"으로 잘못 읽지 않기 위해서다.
     """
-    found = _RANGE.search(text)
-    if found:
-        y1, m1, y2, m2 = found.groups()
-        rest = text[: found.start()] + text[found.end() :]
-        if _YEAR.search(rest) or _MONTH.search(rest) or not (1 <= int(m1) <= 12 >= int(m2) >= 1):
+    period: tuple[str, str] | str = NO_PERIOD
+    rest = text
+    for pattern in (_RANGE, _YEAR_MONTH, _YEAR):
+        found = pattern.search(text)
+        if not found:
+            continue
+        groups = found.groups()
+        y1, m1 = groups[0], groups[1] if len(groups) > 1 else None
+        y2, m2 = (groups[2] or y1, groups[3]) if len(groups) == 4 else (y1, m1)
+        if any(m is not None and not 1 <= int(m) <= 12 for m in (m1, m2)):
             return None
-        return f"{y1}-{int(m1):02d}", f"{y2 or y1}-{int(m2):02d}"
-    years, months = _YEAR.findall(text), _MONTH.findall(text)
-    if _RELATIVE.search(text):
+        period = (f"{y1}-{int(m1 or 1):02d}", f"{y2}-{int(m2 or 12):02d}")
+        rest = text[: found.start()] + " " + text[found.end() :]
+        break
+    if _UNREAD_TIME.search(rest):
         return None
-    if not years and not months:
-        return NO_PERIOD
-    if len(years) != 1 or len(months) > 1:
-        return None
-    if not months:
-        return f"{years[0]}-01", f"{years[0]}-12"
-    found = _YEAR_MONTH.search(text)  # 월은 연도 바로 뒤에 붙어 있어야 한다
-    if not found or not 1 <= int(found.group(2)) <= 12:
-        return None
-    return (f"{found.group(1)}-{int(found.group(2)):02d}",) * 2
+    return period
 
 
 def period_matches_question(
@@ -127,6 +139,8 @@ def group_by_without_request(
     if any(GROUP_BY_REQUEST.search(text) for text in texts):
         return False
     return previous_ir is None or list(previous_ir.group_by) != list(ir.group_by)
+
+
 SINGLE_TIME_BASIS_NOTICE = (
     "{metrics}는 {basis} 기준으로만 집계할 수 있어 {basis} 기준으로 조회했습니다."
 )

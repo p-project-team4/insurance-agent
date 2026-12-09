@@ -290,10 +290,73 @@ def passing(request: JudgeRequest) -> JudgeVerdict:
         ("2018년이랑 2019년 사고", None),  # 연도가 둘
         ("9월 청구 건수", None),  # 연도가 없다
         ("2018년 13월 사고", None),
+        ("2018년 7월부터 13월까지 사고", None),
+        ("2018년 7월부터 12월 사고", None),  # "까지"가 없다
+        ("대상자 9000502의 2019년 사고는 몇 건이야?", None),  # 숫자가 남으면 확인하지 못한 것
     ],
 )
 def test_stated_period(text: str, expected) -> None:
     assert stated_period(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 읽은 기간을 좁히거나 바꾸는 말이 뒤따른다 (#84 리뷰)
+        "2018년 7월부터 12월까지 중 최근 3개월 보험금 청구 건수는?",
+        "2018년 7월부터 12월까지 중 마지막 달 보험금 청구 건수는?",
+        "2018년 마지막 3개월 보험금 청구 건수는?",
+        "2018년 말 보험금 청구 건수는?",
+        "2018년 9월 초 보험금 청구 건수는?",
+        "2018년 9월 15일 보험금 청구 건수는?",
+        "2018년 9월 첫 주 보험금 청구 건수는?",
+        "2018년 9월 말고 보험금 청구 건수는?",
+        "2018년 9월 제외한 보험금 청구 건수는?",
+    ],
+)
+def test_period_with_a_modifier_is_not_read(text: str) -> None:
+    assert stated_period(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # 읽지 못하는 표기를 "기간 없음"으로 보지 않는다 (#84 리뷰)
+        "2018-10 보험금 청구는 몇 건이야?",
+        "2018.10 보험금 청구는 몇 건이야?",
+        "2018/10 보험금 청구는 몇 건이야?",
+        "201810 보험금 청구는 몇 건이야?",
+        "18년 보험금 청구는 몇 건이야?",
+        "1년간 보험금 청구는 몇 건이야?",
+        "3개월간 보험금 청구는 몇 건이야?",
+        "한 달간 보험금 청구는 몇 건이야?",
+        "어제 보험금 청구는 몇 건이야?",
+        "전월 보험금 청구는 몇 건이야?",
+        "연초 보험금 청구는 몇 건이야?",
+    ],
+)
+def test_unsupported_date_notation_is_not_no_period(text: str) -> None:
+    assert stated_period(text) is None
+
+
+def test_modified_range_is_not_overridden() -> None:
+    """범위 뒤에 "최근 3개월"이 붙었는데 해석기가 범위 전체를 냈다. Judge의 RETRY를 그대로 둔다."""
+    question = "2018년 7월부터 12월까지 중 최근 3개월 보험금 청구 건수는?"
+    whole_range = claim_ir().model_copy(
+        update={"period": Period(start="2018-07", end="2018-12", date_type="accident_month")}
+    )
+    d = JudgeService(time_basis_retry).check(question, whole_range)
+    assert d.action == "RETRY" and d.override is None
+
+    plain = "2018년 7월부터 12월까지 보험금 청구 건수는?"  # 수식어가 없는 범위는 계속 바꾼다
+    assert JudgeService(time_basis_retry).check(plain, whole_range).action == "PASS"
+
+
+def test_unsupported_notation_does_not_inherit_previous_period() -> None:
+    """질문은 2018-10인데 해석기가 이전 턴의 2018-09를 이어받았다. 이어받았다고 보지 않는다."""
+    question = "2018-10 보험금 청구는 몇 건이야?"
+    d = JudgeService(time_basis_retry).check(question, claim_ir(), claim_ir())
+    assert d.action == "RETRY" and d.override is None
 
 
 def test_single_time_basis_retry_becomes_pass_with_notice() -> None:
