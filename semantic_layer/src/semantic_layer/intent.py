@@ -1,9 +1,11 @@
 """One interpretation of the question. Only Python constructs an executable QueryIR."""
 
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from insurance_common import Month
+from insurance_common import Month, QueryIR
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, model_validator
+
+from .output_errors import output_error, output_field_errors
 
 
 class Model(BaseModel):
@@ -35,10 +37,43 @@ class RelativePeriod(Model):
     kind: Literal["this_year", "last_year", "this_month", "inherit"]
 
 
-TimeExpression = (
-    MonthRange | CalendarYear | CalendarMonth | RecentMonths | RelativePeriod
-)
+TimeExpression = Annotated[
+    MonthRange | CalendarYear | CalendarMonth | RecentMonths | RelativePeriod,
+    Field(discriminator="kind"),
+]
 InheritedField = Literal["metrics", "dimensions", "group_by", "role", "time_dimension"]
+
+
+def inherited_value(
+    previous: QueryIR | None, field: InheritedField
+) -> list[str] | str | None:
+    if previous is None:
+        return None
+    if field == "time_dimension":
+        return previous.period.date_type if previous.period else None
+    return getattr(previous, field)
+
+
+# None in ValidationInfo means the interpreter is still constructing its output.
+_NO_PREVIOUS_IR = object()
+
+
+def repeated_slot_updates(
+    intent, previous: QueryIR | None, *, empty_scalar: str | None
+) -> dict:
+    """Clear exact ordinary RESOLVED repetitions in the wire or domain representation."""
+    updates = {}
+    if previous is None or intent.status != "RESOLVED" or intent.target_change:
+        return updates
+    for field in intent.inherit:
+        explicit = getattr(intent, field)
+        if (
+            explicit
+            and field not in intent.changed_conditions
+            and explicit == inherited_value(previous, field)
+        ):
+            updates[field] = [] if isinstance(explicit, list) else empty_scalar
+    return updates
 
 
 class IntentSlots(Model):
@@ -73,45 +108,113 @@ class InterpretedIntent(IntentSlots):
     reason: str | None = None
     applied_rules: list[str] = Field(default_factory=list)
 
+    @classmethod
+    def validate_for_request(
+        cls, output: object, *, reference: IntentConditions | QueryIR | None
+    ) -> Self:
+        """Bind the output to the server's reference, including a confirmed first query."""
+        return cls.model_validate(
+            output, context=_NO_PREVIOUS_IR if reference is None else reference
+        )
+
     @model_validator(mode="after")
     def validate_outcome(self, info: ValidationInfo) -> Self:
-        if self.clarify_options and self.status != "CLARIFY":
-            raise ValueError("선택지는 CLARIFY에만 포함할 수 있습니다.")
-        if self.status == "RESOLVED":
-            if self.reason is not None or self.clarification is not None:
-                raise ValueError("정상 해석에 중단 사유나 재질문을 담을 수 없습니다.")
-            repeated = [field for field in self.inherit if getattr(self, field)]
-            if repeated:
-                confirmed = info.context
-                if (
-                    not isinstance(confirmed, IntentConditions)
-                    or self.pending_action not in (None, "continue")
-                    or any(getattr(self, f) != getattr(confirmed, f) for f in repeated)
-                ):
-                    raise ValueError("명시한 조건을 동시에 계승할 수 없습니다.")
-                # Only an exact restatement of a confirmed pending value is redundant.
-                self.inherit = [
-                    field for field in self.inherit if field not in repeated
-                ]
+        self._check_outcome()
+        reference = info.context
+        if reference is None:
             return self
-
-        if self.status != "CLARIFY" and any(
-            (
-                self.metrics,
-                self.dimensions,
-                self.group_by,
-                self.role,
-                self.inherit,
-                self.time_expression,
-                self.time_dimension,
-            )
-        ):
-            raise ValueError("중단 상태에는 조회 조건을 포함할 수 없습니다.")
-        if self.target_change and self.status != "BLOCK":
-            raise ValueError("대상 변경 시 BLOCK이 필요합니다.")
-        if self.status == "CLARIFY":
-            if not (self.clarification or "").strip() or self.reason is not None:
-                raise ValueError("CLARIFY에는 사용자에게 전달할 재질문이 필요합니다.")
-        elif not (self.reason or "").strip() or self.clarification is not None:
-            raise ValueError("BLOCK 및 ABSTAIN에는 중단 사유가 필요합니다.")
+        if self.status == "RESOLVED":
+            if isinstance(reference, IntentConditions):
+                intent = self._canonicalize_confirmed(reference)
+            else:
+                updates = repeated_slot_updates(
+                    self,
+                    reference if isinstance(reference, QueryIR) else None,
+                    empty_scalar=None,
+                )
+                intent = self.model_copy(update=updates) if updates else self
+            intent._check_inheritance(reference)
+            return intent
+        if self.status == "CLARIFY" and isinstance(reference, QueryIR):
+            # Keep exact explicit repetitions for the checkpoint's user-evidence check.
+            self._check_inheritance(reference)
         return self
+
+    def _canonicalize_confirmed(self, confirmed: IntentConditions) -> Self:
+        # Keep the pending-context contract for interpreters that return domain fields.
+        if self.pending_action not in (None, "continue"):
+            return self
+        inherit = [
+            field
+            for field in self.inherit
+            if not getattr(self, field)
+            or getattr(self, field) != getattr(confirmed, field)
+        ]
+        return (
+            self.model_copy(update={"inherit": inherit})
+            if inherit != self.inherit
+            else self
+        )
+
+    def _check_inheritance(self, context: object) -> None:
+        ordinary = not (isinstance(context, IntentConditions) or self.target_change)
+        previous = context if isinstance(context, QueryIR) else None
+        issues = []
+        if (
+            ordinary
+            and "time_expression" in self.changed_conditions
+            and self.time_expression
+            and self.time_expression.kind == "inherit"
+        ):
+            issues.append(("period_inherit_changed", ("time_expression", "kind")))
+        for field in dict.fromkeys(self.inherit):
+            if ordinary and field in self.changed_conditions:
+                issues.append(("inherit_changed", (field,)))
+            elif explicit := getattr(self, field):
+                inherited = inherited_value(previous, field)
+                if self.status == "CLARIFY" and explicit == inherited:
+                    continue
+                code = (
+                    "inherit_reference_missing"
+                    if ordinary and not inherited
+                    else "inherit_overlap"
+                )
+                issues.append((code, (field,)))
+        if issues:
+            raise output_field_errors(issues)
+
+    def _check_outcome(self) -> None:
+        if self.clarify_options and self.status != "CLARIFY":
+            raise output_error("options_require_clarify", ("clarify_options",))
+        if self.status == "RESOLVED":
+            stop_fields = [
+                (field,)
+                for field in ("reason", "clarification")
+                if getattr(self, field) is not None
+            ]
+            if stop_fields:
+                raise output_error("resolved_has_stop_text", *stop_fields)
+            return
+
+        if self.status != "CLARIFY":
+            conditions = [
+                (field,)
+                for field in (*IntentSlots.model_fields, "inherit")
+                if getattr(self, field)
+            ]
+            if conditions:
+                raise output_error("stop_has_conditions", *conditions)
+        if self.target_change and self.status != "BLOCK":
+            raise output_error("target_change_requires_block", ("status",))
+        required, unused, code = (
+            ("clarification", "reason", "clarify_requires_question")
+            if self.status == "CLARIFY"
+            else ("reason", "clarification", "stop_requires_reason")
+        )
+        invalid = []
+        if not (getattr(self, required) or "").strip():
+            invalid.append((required,))
+        if getattr(self, unused) is not None:
+            invalid.append((unused,))
+        if invalid:
+            raise output_error(code, *invalid)

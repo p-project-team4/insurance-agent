@@ -85,6 +85,7 @@ def normalize(resp: dict) -> dict:
             "applied_rules": _texts(ev.get("applied_rules")),
             "scope": ev.get("scope") if isinstance(ev.get("scope"), dict) else {},
             "row_count": _int(ev.get("row_count")),
+            "truncated": ev.get("truncated") is True,
             "empty_reason": _text(ev.get("empty_reason")),  # 0건일 때: "NO_DATA_IN_RANGE" / "NO_MATCH"
             "validation": _validation(ev.get("validation")),
             "sql": _text(ev.get("sql")),

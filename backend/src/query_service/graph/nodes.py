@@ -448,6 +448,8 @@ def make_nodes(
         failure = state["failure"] or {}
         reasons = [*state.get("retry_reasons", []), failure.get("code", "UNKNOWN")]
         count = state.get("retry_count", 0)
+        semantic_failure = failure.get("stage") == STAGE_SEMANTIC
+        attempted = state.get("attempted_ir" if semantic_failure else "query_ir")
         if count >= max_retries:
             stage = failure.get("stage", STAGE_VALIDATION)
             return {
@@ -457,9 +459,14 @@ def make_nodes(
                 "retry_reasons": reasons,
                 **new_attempt_state(),
                 "attempted_ir": None,
+                # 응답에는 확정 못 한 IR·SQL을 내보내지 않지만, 왜 실패했는지 나중에 볼 수 있게
+                # 마지막 시도는 감사 로그에만 남긴다 (#47). 시맨틱 실패처럼 IR이 없으면 None.
+                "last_attempt": {
+                    "stage": stage,
+                    "query_ir": attempted,
+                    "sql": None if semantic_failure else state.get("sql"),
+                },
             }
-        semantic_failure = failure["stage"] == STAGE_SEMANTIC
-        attempted = state.get("attempted_ir" if semantic_failure else "query_ir")
         # 시맨틱 실패와 Judge 재해석 판정은 이유 문장이 재해석에 쓸모 있어서 문장을 넘긴다.
         # 실행 전 검사·결과 검증 실패는 코드만 넘긴다.
         with_message = failure["stage"] in (STAGE_SEMANTIC, STAGE_JUDGE)

@@ -76,6 +76,6 @@ def _positive_int_from_env(name: str, default: int) -> int:
 
 
 # DB 접속 대기 시간(초). QUERY_SERVICE_ENGINE=nl2sql 일 때만 쓴다.
-# 값이 없으면 libpq가 끝없이 기다릴 수 있다 (Windows에서 DB가 꺼져 있으면 요청이 멈춤).
+# 엔진 기본 실행기(PostgresExecutor)에 connect_timeout_seconds로 넘긴다 (#55).
 # 덮어쓰기: QUERY_SERVICE_DB_CONNECT_TIMEOUT=10
 DB_CONNECT_TIMEOUT_SECONDS: int = _positive_int_from_env("QUERY_SERVICE_DB_CONNECT_TIMEOUT", 5)

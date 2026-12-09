@@ -588,6 +588,11 @@ REASON_CODES = {
 for _q, _code in REASON_CODES.items():
     MOCK[_q]["reason_code"] = _code
 
+# 근거의 row_count는 "반환 행 수"다 (#69, #73). 표가 있는 응답은 표 행 수와 맞춘다.
+for _resp in MOCK.values():
+    if _resp.get("table") and _resp["table"].get("rows") is not None:
+        _resp["evidence"]["row_count"] = len(_resp["table"]["rows"])
+
 _INDEX = {_key(q): r for q, r in MOCK.items()}
 
 # 요청 대상자 ID 형식: 영문·숫자·한글·-·_ 1~20자 (공백·문장부호·정규식 기호는 받지 않음)

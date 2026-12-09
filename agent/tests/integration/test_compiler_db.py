@@ -232,3 +232,127 @@ def test_all_metrics_and_roles_execute(loaded):
         for role in ("insured", "victim", None):
             c, rows = run(loaded, 9000101, [metric], role=role)
             assert len(rows) <= 1 and len(c.columns) == 1
+
+
+def _scenario_subjects() -> list[int]:
+    return [9_000_000 + k * 100 + 1 for k in range(1, 15)]
+
+
+def _counts(conn, subject: int, metric: str, role="insured") -> int | None:
+    """None 은 조건에 맞는 행이 없어 DB 가 0줄을 돌려준 경우."""
+    c, rows = run(conn, subject, [metric], role=role)
+    assert c.columns == [metric] and len(rows) <= 1
+    return rows[0][0] if rows else None
+
+
+# 사례별 손계산 (피보험자 기준, 기간 2018-06 ~ 2020-06, 사고월 기준). 값 = (지급 건수, 부지급 건수)
+# None 은 조건에 맞는 기록이 없어 0줄.
+PAID_DENIED_INSURED = {
+    9000101: (1, None),  # 한 청구에 01, 01, 02 (심사 기록 3줄) -> 지급 1건
+    9000201: (1, None),  # 01 과 11(다른 코드) -> 11 은 세지 않는다
+    9000301: (1, None),  # 같은 01 행이 2번(pmnt_times=2) -> 1건
+    9000401: (1, 1),  # 01, 22, 22, 21, 03 -> 지급 1(01 만), 부지급 1(03 만), 같은 청구
+    9000501: (1, None),  # 한 청구에 대인·대물 심사 기록 3줄 모두 01
+    9000502: (1, None),
+    9000504: (1, None),
+    9000601: (3, None),  # 사고 하나에 청구 3개, 각각 01
+    9000701: (5, None),
+    9000702: (4, None),
+    9000703: (5, None),  # (사고, 청구) 쌍 기준 5건
+    9000801: (None, None),  # 청구 없음
+    9000901: (None, None),  # 사고 행(PT_ACCD) 없음
+    9000902: (1, None),
+    9001001: (None, None),  # 12(미결)와 13(면책)뿐 -> 둘 다 세지 않는다
+    9001101: (1, None),
+    9001201: (2, None),  # 서로 다른 청구 2건
+    9001301: (2, None),
+    9001401: (1, 1),  # 05 에 01·12, 16 에 02·03 -> 지급 1, 부지급 1 (같은 청구)
+}
+
+
+@pytest.mark.parametrize("sn", sorted(PAID_DENIED_INSURED))
+def test_paid_and_denied_count_hand_calculated(loaded, sn):
+    paid, denied = PAID_DENIED_INSURED[sn]
+    assert _counts(loaded, sn, "paid_count") == paid
+    assert _counts(loaded, sn, "denied_count") == denied
+
+
+def test_paid_count_by_role(loaded):
+    # 사례 5: Z(9000503)는 피해자로만 나온다 -> 피보험자 기준 0줄, 피해자 기준 사고 2건
+    assert _counts(loaded, 9000503, "paid_count", role="insured") is None
+    assert _counts(loaded, 9000503, "paid_count", role="victim") == 2
+    assert _counts(loaded, 9000503, "paid_count", role=None) == 2
+    # X(9000501): 자기 청구 1건(피보험자) + Y 의 사고에서 피해자 1건 = 합집합 2건, 피해자만이면 1건
+    assert _counts(loaded, 9000501, "paid_count", role="victim") == 1
+    assert _counts(loaded, 9000501, "paid_count", role=None) == 2
+    # 사례 11: 같은 청구의 피보험자이자 피해자여도 1건, 피해자만인 사람도 1건
+    assert _counts(loaded, 9001101, "paid_count", role=None) == 1
+    assert _counts(loaded, 9001102, "paid_count", role="victim") == 1
+    # 부지급: 사례 4 는 어느 역할이든 1건, 사례 5 는 없다
+    assert _counts(loaded, 9000401, "denied_count", role=None) == 1
+    assert _counts(loaded, 9000503, "denied_count", role="victim") is None
+
+
+def test_paid_and_denied_by_payment_month(loaded):
+    # 사례 1: 심사 기록은 지급월 201910 에 2줄(01, 01), 201911 에 1줄(02) -> 월마다 같은 청구 1건
+    kw = dict(date_type="payment_month", group_by=["payment_month"])
+    _, rows = run(loaded, 9000101, ["paid_count"], **kw)
+    assert rows == [("201910", 1), ("201911", 1)]
+    _, rows = run(loaded, 9000101, ["denied_count"], **kw)
+    assert rows == []
+    # 사례 4: 지급(01)도 부지급(03)도 지급월 201909 (나머지 21·22 는 202001, 세지 않는다)
+    _, rows = run(loaded, 9000401, ["paid_count"], **kw)
+    assert rows == [("201909", 1)]
+    _, rows = run(loaded, 9000401, ["denied_count"], **kw)
+    assert rows == [("201909", 1)]
+
+
+def test_insurance_type_group_hand_calculated(loaded):
+    # 사례 1: 보험종류 16 한 가지
+    _, rows = run(loaded, 9000101, ["paid_count"], group_by=["insurance_type"])
+    assert rows == [("16", 1)]
+    # 사례 11: 대인·대물 기록이 3줄이어도 같은 청구라 보험종류 17 에서 1건
+    _, rows = run(loaded, 9001101, ["paid_count"], group_by=["insurance_type"])
+    assert rows == [("17", 1)]
+    # 사례 12: 서로 다른 청구 2건, 보험종류 05 와 16 에 한 건씩 (합 2 = 전체 2)
+    c, rows = run(loaded, 9001201, ["paid_count"], group_by=["insurance_type"])
+    assert c.columns == ["insurance_type", "paid_count"]
+    assert rows == [("05", 1), ("16", 1)]
+    # 사례 4: 부지급도 보험종류 16
+    _, rows = run(loaded, 9000401, ["denied_count"], group_by=["insurance_type"])
+    assert rows == [("16", 1)]
+    # 보험종류 + 사고월 동시 그룹 (사례 1: 사고월 201910)
+    c, rows = run(loaded, 9000101, ["paid_count"], group_by=["insurance_type", "accident_month"])
+    assert c.columns == ["insurance_type", "accident_month", "paid_count"]
+    assert rows == [("16", "201910", 1)]
+
+
+def test_insurance_type_sum_can_exceed_total_for_one_claim(loaded):
+    # 사례 14: 한 청구에 보험종류 05(01·12)와 16(02·03) 심사 기록이 함께 있다.
+    sn = 9001401
+    assert SCENARIOS["multi_insurance_type_claim"].expected["paid_count"] == 1
+    total = _counts(loaded, sn, "paid_count")
+    assert total == 1
+    c, rows = run(loaded, sn, ["paid_count"], group_by=["insurance_type"])
+    assert rows == [("05", 1), ("16", 1)]
+    assert sum(r[1] for r in rows) == 2 > total  # 보험종류별 합이 전체보다 크다
+    assert any("각 보험종류에 한 번씩" in r for r in c.applied_rules)  # 근거 문구가 따라붙는다
+    # 부지급은 16 에만 있다 (05 의 12 는 세지 않는다)
+    _, rows = run(loaded, sn, ["denied_count"], group_by=["insurance_type"])
+    assert rows == [("16", 1)]
+    # 보험종류로 묶지 않으면 규칙 문구가 없다
+    c, _ = run(loaded, sn, ["paid_count"])
+    assert not any("각 보험종류에 한 번씩" in r for r in c.applied_rules)
+
+
+def test_insurance_type_group_executes(loaded):
+    for sn in _scenario_subjects():
+        for metric in ("paid_count", "denied_count", "investigated_claim_count"):
+            c, rows = run(loaded, sn, [metric], group_by=["insurance_type"])
+            assert c.columns == ["insurance_type", metric]
+            assert all(isinstance(r[1], int) and r[1] >= 0 for r in rows)
+            keys = [r[0] for r in rows]
+            assert keys == sorted(keys, key=lambda k: (k is None, k))
+    # 보험종류 + 사고월 동시 그룹도 오류 없이 실행된다
+    c, rows = run(loaded, 9000101, ["paid_count"], group_by=["insurance_type", "accident_month"])
+    assert c.columns == ["insurance_type", "accident_month", "paid_count"]

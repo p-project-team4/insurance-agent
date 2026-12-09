@@ -193,7 +193,7 @@ def test_load_commits_and_restores_connection_state(env, processed, autocommit):
 def test_row_counts_match_ten_tables(env, processed):
     counts = load(env.connect(autocommit=True), processed)
     assert list(counts) == NAMES and len(counts) == 10
-    assert counts["sdb1_i_ct_cont"] == 26 and counts["sdb1_i_pt_vctm"] == 39
+    assert counts["sdb1_i_ct_cont"] == 26 and counts["sdb1_i_pt_vctm"] == 40
 
 
 def test_failed_load_leaves_non_autocommit_connection_idle(env, processed):
@@ -317,13 +317,13 @@ def test_replace_succeeds_and_swaps_data(env, base_dir, processed, tmp_path):
     def edit(d: Path) -> None:
         set_field(d, "sdb1_i_pt_pmntdtl", 1, "pmnt_amt", "101")
         rewrite_manifest(
-            d, lambda m: m["amount_sums"].update({"sdb1_i_pt_pmntdtl.pmnt_amt": 13351})
+            d, lambda m: m["amount_sums"].update({"sdb1_i_pt_pmntdtl.pmnt_amt": 13851})
         )
 
     new = other_dir(base_dir, tmp_path, edit)
     assert load(conn, new, replace=True) == manifest_rows(new)
     got = env.admin.execute(f"SELECT sum(pmnt_amt) FROM {env.schema}.sdb1_i_pt_pmntdtl").fetchone()
-    assert got == (13351,)
+    assert got == (13851,)
 
 
 def tamper_hash(d: Path) -> None:

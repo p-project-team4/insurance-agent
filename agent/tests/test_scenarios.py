@@ -95,7 +95,7 @@ def test_write_returns_counts_and_only_eight_files(tmp_path):
         text = (tmp_path / t.csv_file).read_bytes().decode("ascii")
         assert text.count("\r\n") - 1 == counts[t.name]
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted(CSV_FILES)
-    assert sum(counts.values()) == 287
+    assert sum(counts.values()) == 298
 
 
 def test_same_bytes_twice(tmp_path, small_dir):
@@ -407,6 +407,7 @@ EXPECTED_NAMES = {
     "bodily_and_property",
     "same_month_multi_insurance",
     "multiple_com_sn",
+    "multi_insurance_type_claim",
 }
 
 

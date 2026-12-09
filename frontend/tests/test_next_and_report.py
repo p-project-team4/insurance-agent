@@ -194,3 +194,13 @@ def test_ask_connection_error(monkeypatch):
 def test_ask_ok(monkeypatch):
     r = _ask_with(monkeypatch, lambda *a, **k: _Resp(200, {"status": "ANSWER", "answer": "ok", "reason_code": None}))
     assert r["status"] == "ANSWER" and r["answer"] == "ok"
+
+
+def test_returned_row_count_and_truncation_survive_export():
+    from client import normalize
+
+    resp = normalize({**ANSWER, "evidence": {**ANSWER["evidence"], "truncated": True}})
+    item = make_item("합성 지급 건수", resp)
+    report = build_report([item], "9000101")
+    assert "반환 행 수: 2 (행 수 상한으로 결과 일부만 반환)" in report
+    assert normalize(ANSWER)["evidence"]["truncated"] is False

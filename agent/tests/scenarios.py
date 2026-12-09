@@ -1,8 +1,8 @@
-"""정답을 아는 테스트 사례 13개 (SCENARIOS)와 CSV 쓰기.
+"""정답을 아는 테스트 사례 14개 (SCENARIOS)와 CSV 쓰기.
 
 사례 행은 실제 파일과 같은 이름·헤더·형식(쉼표, CRLF, ASCII, 따옴표 없음)의 CSV 8개로 쓸 수 있다.
 금액은 모두 천원 단위다. 사례는 손으로 합계를 계산할 수 있게 작게 만들었다.
-사례 번호 k 의 식별자는 `기준값 + k*100 + n` 이다 (사례 10 이후는 k 가 10, 11, 12, 13).
+사례 번호 k 의 식별자는 `기준값 + k*100 + n` 이다 (사례 10 이후는 k 가 10, 11, 12, 13, 14).
 """
 
 from __future__ import annotations
@@ -506,6 +506,23 @@ for _n, _gbn, _sctr, _slot, _month in ((1, "01", "03", 0, "201911"), (2, "05", "
     )
     _pay(_a(13, _n), 1, _p(13, _n), _gbn, 1, "A1001", "202001", "01", (100,), sctr=_sctr)
 
+# 10e. 한 청구에 보험종류가 다른 심사 기록: 05 에 지급(01)·미결(12), 16 에 일부지급(02)·부지급(03)
+_J14, _A14 = _j(14, 1), _a(14, 1)
+_P141, _P142 = _p(14, 1), _p(14, 2)
+_claim(
+    _J14,
+    _A14,
+    1,
+    accd_dt="201912",
+    fst="201912",
+    pols=[(_P141, "05"), (_P142, "16")],
+    victims=[(1, _J14)],
+)
+_pay(_A14, 1, _P141, "05", 1, "A1001", "202001", "01", (200,))
+_pay(_A14, 1, _P141, "05", 1, "A1001", "202001", "12", None)
+_pay(_A14, 1, _P142, "16", 1, "B2001", "202001", "02", (300,))
+_pay(_A14, 1, _P142, "16", 1, "B2005", "202001", "03", (0,))
+
 
 SCENARIO_ROWS: Mapping[str, tuple[tuple[Any, ...], ...]] = MappingProxyType(
     {name: tuple(rows) for name, rows in _ROWS.items()}
@@ -692,6 +709,19 @@ _LIST = [
             "pol_sn": [_p(13, n) for n in range(1, 5)],
         },
         {"com_sn_count": 3, "com_sn": tuple(_com(_J13, s) for s in range(3)), "rlps_rows": 8},
+    ),
+    _scenario(
+        "multi_insurance_type_claim",
+        "한 청구에 보험종류가 다른 심사 기록이 함께 있다: 보험종류 05 에 지급(01)과 미결(12), "
+        "보험종류 16 에 일부지급(02)과 부지급(03). 보험종류별로 세면 한 청구가 두 번 잡힌다.",
+        {"join_sn": [_J14], "accd_sn": [_A14], "pol_sn": [_P141, _P142]},
+        {
+            "claim_count": 1,
+            "paid_count": 1,
+            "denied_count": 1,
+            "paid_count_by_ins_gbn": MappingProxyType({"05": 1, "16": 1}),
+            "denied_count_by_ins_gbn": MappingProxyType({"16": 1}),
+        },
     ),
 ]
 

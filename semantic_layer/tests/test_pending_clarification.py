@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from semantic_layer import SemanticRequest, resolve
+from semantic_layer import QueryIR, SemanticRequest, resolve
 from semantic_layer.clarification import (
     ClarificationExchange,
     ClarificationPrompt,
@@ -127,8 +127,9 @@ def test_explicit_and_inherited_metric_requires_matching_pending_evidence():
     from semantic_layer.intent import InterpretedIntent
 
     fields = {"status": "RESOLVED", "metrics": ["claim_count"], "inherit": ["metrics"]}
-    with pytest.raises(ValidationError):
-        InterpretedIntent.model_validate(fields)
+    candidate = InterpretedIntent(**fields)
+    with pytest.raises(ValidationError, match="inherit_reference_missing"):
+        InterpretedIntent.validate_for_request(candidate, reference=None)
     with pytest.raises(ValidationError):
         InterpretedIntent.model_validate(
             fields, context=IntentConditions(metrics=["accident_count"])
@@ -137,6 +138,42 @@ def test_explicit_and_inherited_metric_requires_matching_pending_evidence():
         fields, context=IntentConditions(metrics=["claim_count"])
     )
     assert valid.metrics == ["claim_count"] and not valid.inherit
+
+
+def test_domain_interpreter_merges_restated_confirmed_role_and_new_period():
+    confirmed = IntentConditions(role="insured", metrics=["accident_count"])
+    pending = PendingClarification(
+        target_id="101",
+        original_question="피보험자 사고 건수는?",
+        prompt=ClarificationPrompt(message="어느 기간인가요?"),
+        conditions=confirmed,
+    )
+    request = SemanticRequest(
+        question="2018년 9월로 하고 피보험자 역할을 유지해 줘",
+        target_id="101",
+        pending_clarification=pending,
+        previous_ir=QueryIR(subject="101", role="victim", metrics=["claim_count"]),
+    )
+    output = {
+        "status": "RESOLVED",
+        "pending_action": "continue",
+        "role": "insured",
+        "inherit": ["role"],
+        "changed_conditions": ["role", "time_expression"],
+        "time_expression": {"kind": "month", "month": "2018-09"},
+    }
+    interpreter = Mock(return_value=output)
+    result = resolve(request, interpreter)
+    assert result.status == "RESOLVED"
+    assert result.query_ir == QueryIR(
+        subject="101",
+        role="insured",
+        metrics=["accident_count"],
+        period={"date_type": "accident_month", "start": "2018-09", "end": "2018-09"},
+    )
+    assert json.loads(interpreter.call_args.args[1])["previous_ir"] is None
+    assert output["inherit"] == ["role"]
+    assert request.pending_clarification.conditions == confirmed
 
 
 def test_absent_group_reference_does_not_execute_an_ungrouped_pending_query():
