@@ -39,6 +39,10 @@ CSS = f"""
   padding: 10px 14px; background: #f5f7fb; }}
 [data-testid="stLayoutWrapper"]:has(> .st-key-evpanel) {{ position: sticky; top: calc(3.75rem + var(--hdr-h, 150px) + 8px);
   max-height: calc(100vh - 3.75rem - var(--hdr-h, 150px) - 180px); overflow-y: auto; }}
+/* 창 높이가 낮아 패널 자리가 거의 없으면 고정을 풀고 페이지와 함께 스크롤 (내용이 잘려 안 보이는 일 방지) */
+@media (max-height: 640px) {{
+  [data-testid="stLayoutWrapper"]:has(> .st-key-evpanel) {{ position: static; max-height: none; overflow: visible; }}
+}}
 section[data-testid="stSidebar"] {{ background: var(--navy); }}
 section[data-testid="stSidebar"] * {{ color: #ffffff !important; }}
 section[data-testid="stSidebar"] input {{ color: #0b1f44 !important; background: #ffffff !important; }}
