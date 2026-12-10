@@ -11,6 +11,7 @@ from html import escape
 import altair as alt
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 from client import API_URL, QUESTION_MAX_LEN, ask, new_session_id
 from mock_data import example_questions, is_valid_target
@@ -430,11 +431,24 @@ with chat_col:
             with box.expander(f"Q-{n:02d} · {st_ko} · {card_question(q, m['resp']['status'])}"):
                 render_card(n, i, q, m, is_last)
 
+# 새 답변이 생긴 실행에서만 페이지를 맨 아래(최신 카드)로 내린다. Streamlit은 이미 맨 아래에 있을 때만
+# 따라 내려가므로, 지난 카드를 보려고 위로 올린 상태에서 질문하면 새 카드가 화면 밖에 남는다.
+# 근거 보기 같은 다른 버튼에서는 위치를 그대로 둔다. 응답 수를 넣어 매번 다른 내용으로 보내야 스크립트가 다시 돈다.
+_SCROLL_TO_LATEST = """<script>
+const doc = window.parent.document;
+const page = doc.querySelector('[data-testid="stAppScrollToBottomContainer"]') || doc.querySelector('[data-testid="stMain"]');
+const down = () => { if (page) page.scrollTop = page.scrollHeight; };
+down(); setTimeout(down, 400);  // 표·차트가 늦게 그려져 높이가 늘어나는 경우까지
+</script>"""
+if len(pairs) > st.session_state.get("_ledger_seen", 0):
+    with chat_col:
+        components.html(f"<!-- {len(pairs)} -->{_SCROLL_TO_LATEST}", height=0)
+st.session_state._ledger_seen = len(pairs)
+
 if ev_col is not None:
   with ev_col, st.container(border=False, key="evpanel"):  # 근거 패널: 헤더 아래 고정, 안에서 따로 스크롤
-    c1, c2 = st.columns([6, 1], vertical_alignment="center")
-    c1.segmented_control("패널", PANEL_TABS, key="panel_tab", label_visibility="collapsed")
-    c2.button("✕", on_click=close_panel, key="panel_close", help="근거 패널 닫기", width="stretch")
+    # 닫기는 헤더의 "근거 패널 닫기" 버튼으로 (헤더가 고정이라 늘 보임). 탭은 좁은 화면에서도 잘리지 않게 한 줄 전체를 쓴다
+    st.segmented_control("패널", PANEL_TABS, key="panel_tab", label_visibility="collapsed", width="stretch")
     tab = st.session_state.panel_tab or PANEL_TABS[0]
     if tab == "근거 검증":
         sel = st.session_state.selected
@@ -452,3 +466,12 @@ if ev_col is not None:
 # 버튼(예시 질문, 재질문 선택지)으로 들어온 질문은 다음 실행에서 처리
 if st.session_state.pending:
     st.rerun()
+
+# 헤더 높이는 화면 폭에 따라 한두 줄로 바뀐다. 실제 높이를 CSS 변수(--hdr-h)로 넘겨,
+# 근거 패널이 헤더 바로 아래에 붙고 헤더에 가려지지 않게 한다 (theme.py에서 사용)
+components.html("""<script>
+const doc = window.parent.document;
+const set = () => { const h = doc.querySelector('.st-key-hdr');
+  if (h) doc.documentElement.style.setProperty('--hdr-h', h.offsetHeight + 'px'); };
+set(); setInterval(set, 300);  // 헤더가 다시 그려지거나 줄바꿈될 때도 따라가도록 주기적으로 맞춤
+</script>""", height=0)

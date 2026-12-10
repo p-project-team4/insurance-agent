@@ -24,7 +24,8 @@ CSS = f"""
 <style>
 :root {{ --navy:{NAVY}; --line:#d5dbe5; --muted:#667085; }}
 .block-container {{ padding-top: 3rem; padding-bottom: 1rem; max-width: 100%; }}
-/* 헤더 고정 + 오른쪽 근거 패널. 3.75rem = Streamlit 상단 툴바, 205px = 헤더 아래 */
+/* 헤더 고정 + 오른쪽 근거 패널. 3.75rem = Streamlit 상단 툴바, --hdr-h = 헤더 실제 높이(app.py가 넣음),
+   180px = 입력창 자리(이보다 길면 페이지 맨 아래에서 패널이 헤더 밑으로 밀려 올라감) */
 [data-testid="stLayoutWrapper"]:has(> .st-key-hdr) {{ position: sticky; top: 3.75rem; z-index: 50; }}
 .st-key-hdr {{ background: #ffffff;
   padding: 8px 0 4px; border-bottom: 2px solid #b8c3d6; box-shadow: 0 6px 10px -8px rgba(16,24,40,.25); }}
@@ -36,8 +37,8 @@ CSS = f"""
 .st-key-evpanel h3, .st-key-evpanel h4 {{ font-size: 15px !important; }}
 .st-key-evpanel {{ border: 1px solid #b8c3d6; border-top: 3px solid var(--navy); border-radius: 8px;
   padding: 10px 14px; background: #f5f7fb; }}
-[data-testid="stLayoutWrapper"]:has(> .st-key-evpanel) {{ position: sticky; top: 205px;
-  max-height: calc(100vh - 330px); overflow-y: auto; }}
+[data-testid="stLayoutWrapper"]:has(> .st-key-evpanel) {{ position: sticky; top: calc(3.75rem + var(--hdr-h, 150px) + 8px);
+  max-height: calc(100vh - 3.75rem - var(--hdr-h, 150px) - 180px); overflow-y: auto; }}
 section[data-testid="stSidebar"] {{ background: var(--navy); }}
 section[data-testid="stSidebar"] * {{ color: #ffffff !important; }}
 section[data-testid="stSidebar"] input {{ color: #0b1f44 !important; background: #ffffff !important; }}
