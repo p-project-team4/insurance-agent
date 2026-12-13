@@ -210,3 +210,125 @@ def test_unknown_judge_kind(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(wiring.JUDGE_ENV, "gpt")
     with pytest.raises(ValueError):
         wiring.default_components()
+
+
+class FixedIRInterpreter:
+    """정해 둔 IR을 돌려주는 해석기 (재해석해도 같은 IR)."""
+
+    def __init__(self, date_type: str) -> None:
+        self.date_type = date_type
+        self.calls = 0
+
+    def interpret(self, question, target, history, previous_ir, feedback, attempted_ir=None):
+        from insurance_common import Period
+
+        self.calls += 1
+        ir = QueryIR(
+            subject=target,
+            metrics=["claim_count"],
+            period=Period(start="2018-09", end="2018-09", date_type=self.date_type),
+        )
+        return Interpretation(
+            status=InternalStatus.RESOLVED, query_ir=ir, applied_rules=["해석 규칙"]
+        )
+
+
+def time_basis_judge() -> JudgeService:
+    verdict = JudgeVerdict(
+        verdict="RETRY", error_types=["TIME_BASIS_CONFUSION"], reason="질문은 청구 접수월입니다."
+    )
+    return JudgeService(lambda request: verdict)
+
+
+def test_unfixable_time_basis_retry_answers_with_notice() -> None:
+    """#72: 청구 건수(사고발생월 기준만 있음)를 Judge가 기간 기준으로 막아도 답하고 안내한다."""
+    interpreter = FixedIRInterpreter("accident_month")
+    service = make_service(time_basis_judge(), interpreter)
+    response = ask(service, "2018년 9월 보험금 청구는 몇 건이야?")
+    state = state_of(service)
+
+    assert response.status == "ANSWER"
+    assert interpreter.calls == 1  # 재해석하지 않는다
+    assert response.evidence.applied_rules[0] == "해석 규칙"
+    assert (
+        "보험금 청구 건수는 사고발생월 기준으로만 집계할 수 있어 사고발생월 기준으로 조회했습니다."
+        in response.evidence.applied_rules
+    )
+    assert state["judge"] == [
+        {
+            "query_ir": state["judge"][0]["query_ir"],
+            "action": "PASS",
+            "error_types": ["TIME_BASIS_CONFUSION"],
+            "override": "SINGLE_TIME_BASIS",
+        }
+    ]
+    assert state.get("retry_reasons", []) == []
+
+
+def test_wrong_time_basis_is_still_retried() -> None:
+    """허용되지 않은 기준(지급월)이 들어간 IR은 그대로 재해석하고, 한도를 넘으면 보류한다."""
+    interpreter = FixedIRInterpreter("payment_month")
+    service = make_service(time_basis_judge(), interpreter)
+    response = ask(service, "2018년 9월 보험금 청구는 몇 건이야?")
+
+    assert response.status == "ABSTAIN"
+    assert interpreter.calls == 3
+    assert all("override" not in j for j in state_of(service)["judge"])
+
+
+def test_wrong_month_is_still_retried() -> None:
+    """질문은 9월인데 IR이 10월이면 기간 기준 RETRY를 PASS로 바꾸지 않는다."""
+
+    class OctoberInterpreter(FixedIRInterpreter):
+        def interpret(self, question, target, history, previous_ir, feedback, attempted_ir=None):
+            from insurance_common import Period
+
+            self.calls += 1
+            ir = QueryIR(
+                subject=target,
+                metrics=["claim_count"],
+                period=Period(start="2018-10", end="2018-10", date_type="accident_month"),
+            )
+            return Interpretation(status=InternalStatus.RESOLVED, query_ir=ir)
+
+    interpreter = OctoberInterpreter("accident_month")
+    service = make_service(time_basis_judge(), interpreter)
+    response = ask(service, "2018년 9월 보험금 청구는 몇 건이야?")
+
+    assert response.status == "ABSTAIN" and interpreter.calls == 3
+    assert all("override" not in j for j in state_of(service)["judge"])
+
+
+def test_group_by_without_request_is_reinterpreted() -> None:
+    """Judge가 PASS를 내도, 질문에 없는 group_by가 붙은 해석은 재해석시킨다."""
+
+    class GroupThenFix:
+        def __init__(self) -> None:
+            self.feedback: list[list[str]] = []
+
+        def interpret(self, question, target, history, previous_ir, feedback, attempted_ir=None):
+            from insurance_common import Period
+
+            self.feedback.append(list(feedback))
+            ir = QueryIR(
+                subject=target,
+                metrics=["accident_count"],
+                period=Period(start="2019-01", end="2019-12", date_type="accident_month"),
+                group_by=[] if feedback else ["accident_month"],
+            )
+            return Interpretation(status=InternalStatus.RESOLVED, query_ir=ir)
+
+    interpreter = GroupThenFix()
+    passing = JudgeService(lambda request: JudgeVerdict(verdict="PASS", reason="같음"))
+    service = make_service(passing, interpreter)
+    response = ask(service, "2019년 사고는 몇 건이야?")
+    state = state_of(service)
+
+    assert response.status == "ANSWER"
+    assert state["retry_reasons"] == ["JUDGE_EXTRA_CONDITION"]
+    assert "group_by" in interpreter.feedback[-1][0]
+    assert [(j["action"], j.get("override")) for j in state["judge"]] == [
+        ("RETRY", "GROUP_BY_WITHOUT_REQUEST"),
+        ("PASS", None),
+    ]
+    assert response.evidence.query_ir["group_by"] == []
