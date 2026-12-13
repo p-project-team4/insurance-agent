@@ -2,7 +2,7 @@
 
 B1, B2는 백엔드 그래프(query_service.QueryService)를 프로세스 안에서 직접 부른다.
 둘의 차이는 Judge를 켜는지뿐이다 (QUERY_SERVICE_JUDGE=off|claude).
-B0(LLM이 SQL을 직접 작성)는 다음 PR에서 추가한다.
+B0(LLM이 SQL을 직접 작성)는 b0.py에 있다.
 
 backend 패키지가 필요하다 (pip install -e ../backend). 실제 엔진을 쓰려면 agent 패키지와
 평가용 DB도 필요하다 (README의 '평가용 DB 준비').
