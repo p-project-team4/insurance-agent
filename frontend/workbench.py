@@ -45,15 +45,10 @@ def request_summary(messages: list[dict], report_count: int) -> dict:
 def render_header(target: str, session_id: str, messages: list[dict], report_count: int, is_mock: bool) -> None:
     """상단 바: 제목·모드·대상자, 요청 번호 입력, 한 줄 상태와 판단하지 않는다는 안내."""
     s = request_summary(messages, report_count)
-    head, req = st.columns([5, 2], vertical_alignment="center")
-    with head:
-        mode = "mock 응답 (예시 값)" if is_mock else "실제 엔진"
-        st.markdown(f'<div class="hbar"><div><span class="t">SIU 조사 지원 워크벤치</span>'
-                    f'<span class="tag">{escape(mode)}</span></div>'
-                    f'<div>대상자 <b>{escape(target or "-")}</b></div></div>', unsafe_allow_html=True)
-    with req:
-        st.text_input("요청 번호", key="request_no", placeholder="요청 번호 (예: SIU-2026-0412)",
-                      label_visibility="collapsed", help="보험사 SIU 요청 번호. 회신 보고서에 들어갑니다.")
+    mode = "mock 응답 (예시 값)" if is_mock else "실제 엔진"
+    st.markdown(f'<div class="hbar"><div><span class="t">SIU 조사 지원 워크벤치</span>'
+                f'<span class="tag">{escape(mode)}</span></div>'
+                f'<div>대상자 <b>{escape(target or "-")}</b></div></div>', unsafe_allow_html=True)
     st.markdown(f'<div class="sline"><div>세션 <b>{escape(session_id[:8])}</b> · 조사 상태 <b>{s["state"]}</b>'
                 f' · 질의 <b>{s["questions"]}</b>건 · 차단·보류 <b>{s["withheld"]}</b>건'
                 f' · 보고서 <b>{s["report"]}</b>건</div>'
