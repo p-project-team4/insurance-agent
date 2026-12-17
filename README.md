@@ -1,38 +1,122 @@
-# insurance-agent
+# 보험사기 조사 지원 AI Agent
 
-보험사기 조사 담당자의 자료 검토와 조사 업무를 돕는 AI 기반 조사 지원 도구입니다. 프론트엔드, 백엔드, AI Agent를 하나의 비공개 저장소에서 관리합니다.
+**자연어 기반 데이터 분석을 통한 보험사기 조사 지원 AI Agent 개발**
 
-## 저장소 구조
+가천대학교 AI P-실무프로젝트 · 한국신용정보원 기업 수요 제안 과제 · 보험보장단 (5인) · 2026.09–12
 
-| 경로 | 담당 영역 |
+보험정보를 분석하는 실무자가 SQL을 직접 작성하지 않고 자연어로 추가 데이터를 조회하고, 분석 근거를 확인하여 보험사에 전달할 회신 자료를 구성할 수 있도록 지원하는 AI Agent입니다.
+
+![보험사기 조사 지원 워크벤치](docs/assets/workbench.jpg)
+
+*실제 구현된 Streamlit 워크벤치의 Mock 응답 화면. 화면의 숫자와 날짜는 예시 값입니다.*
+
+## 문제 정의 및 해결 방향
+
+기업 멘토링을 통해 보험정보를 집중·분석하는 한국신용정보원 내부 분석가의 추가 분석 및 회신 업무를 중심으로 적용 모델을 구체화했습니다.
+
+보험 데이터는 사고·계약·청구·지급 간 관계가 복잡합니다. 예를 들어 **"2019년에 발생한 사고에 지급된 보험금 합계는?"**이라는 질문에서 사고 발생월과 지급월을 혼동하면 실행 가능한 SQL이라도 다른 결과를 반환합니다.
+
+이를 해결하기 위해 LLM의 추론과 데이터 조회 실행을 분리하고, 업무 의미를 명시적으로 정의하여 SQL 실행 전에 검증하는 구조를 설계했습니다.
+
+## 주요 기능
+
+- **자연어 데이터 조회** — 조사 대상자의 사고·청구·지급 이력을 조회하고 표와 차트로 확인
+- **모호성 처리 및 후속 질의** — 불명확한 조건은 재질문하고, 이전 조회 조건을 이어받아 추가 분석
+- **근거 검증** — 조회 범위, 적용 지표·기간 기준, 처리 과정 및 검증 정보 확인
+- **회신 자료 구성** — 분석가가 선택한 조회 결과와 근거를 Markdown 보고서 초안으로 생성
+
+![분석 결과 및 회신 보고서 초안](docs/assets/report-draft.jpg)
+
+*Mock 응답을 활용한 회신 초안 화면.*
+
+## 시스템 아키텍처
+
+```mermaid
+flowchart TD
+    U["자연어 질문 · 조사 대상 · 대화 맥락"] --> G["Guard & Scope"]
+    subgraph A["LangGraph Agent"]
+        G --> S["Semantic Layer"]
+        S --> Q["QueryIR"]
+        Q --> J["LLM Judge"]
+        J -->|PASS| E["NL2SQL Engine / SQL Compiler"]
+        E --> V["Result Validator"]
+        J -->|RETRY| S
+        V -->|RETRY| S
+        G -. 범위 및 권한 확인 .-> X["CLARIFY / BLOCK / ABSTAIN"]
+        S -. 모호성 및 미지원 조건 .-> X
+        J -. 검증 실패 .-> X
+    end
+    C["Logical Catalog<br/>Entities · Metrics · Dimensions · Rules"] --- S
+    C --- J
+    E <-->|읽기 전용 조회| DB[("PostgreSQL")]
+    V --> O["조회 결과 · Evidence · 회신 자료"]
+```
+
+*정상 조회 경로와 주요 예외 분기를 간략화한 구조. 재해석 횟수는 제한됩니다.*
+
+### 핵심 기술
+
+| 구성 요소 | 구현 방향 |
 | --- | --- |
-| `frontend/` | 사용자 화면 |
-| `backend/` | 서버 애플리케이션 |
-| `agent/` | AI Agent |
-| [`semantic_layer/`](semantic_layer/README.md) | 조사 질문을 공용 Query IR로 해석하는 독립 패키지 |
+| [Semantic Layer](semantic_layer/README.md) | 보험 업무 지표·집계 단위·기간 기준·규칙을 YAML 기반 Typed Logical Catalog로 정의하고 자연어를 구조화 |
+| [QueryIR & SQL Compiler](agent/README.md) | 해석한 업무 의미를 공용 조회 계획으로 표현하고 검증된 규칙으로 SQL 생성 및 읽기 전용 실행 |
+| [Agent & Validation](backend/README.md) | LangGraph 기반 조건부 분기, LLM Judge의 의미 검증, 조회 결과 검증 및 제한적 재해석 |
+| [Investigation Workbench](frontend/README.md) | 조회 이력·근거 표시, 후속 질의, 선택한 분석 결과의 보고서 초안 구성 |
 
-기술 스택의 세부 버전과 모듈 간 입출력 형식은 팀 합의 후 정합니다.
+## 데이터 및 평가
 
-## Git 협업 규칙
+교육·분석용으로 생성된 맞춤형 모의 보험 DB의 구조를 분석하고 조회에 필요한 8개 CSV(약 243만 행)를 전처리하여 10개 테이블(약 428만 행)의 PostgreSQL 조회용 DB를 구축했습니다. 별도의 정답 검증용 합성 사례 DB로 비교 실험을 수행했습니다.
 
-- `main`은 안정 버전과 최종 제출용입니다. `develop`은 기본 브랜치이자 개발 및 통합 브랜치입니다.
-- 작업 전에 Feature, Bug, Chore 이슈 중 하나를 만들고 담당자를 지정합니다. 기본 유형 라벨은 각각 `enhancement`, `bug`, `chore`입니다. 관련 영역에 따라 `frontend`, `backend`, `agent` 라벨을 추가합니다.
-- 최신 `develop`에서 이슈 하나당 브랜치 하나를 만듭니다. 브랜치 이름은 `feature/12-search`, `fix/34-login`, `chore/56-docs`처럼 유형과 이슈 번호를 포함합니다.
-- 작업 브랜치에서 `develop`으로 PR을 엽니다. 이슈를 완료하는 PR 본문에는 `Closes #12`를 적고, 후속 작업이 남으면 `Refs #12`를 사용합니다. `develop`에 머지되면 `Closes`로 연결한 이슈가 자동으로 닫힙니다. `main` 대상 PR에는 관련 이슈를 참조로 남깁니다.
-- 팀원 한 명 이상의 승인 후 작업 PR을 **Squash and merge**합니다. 머지된 작업 브랜치는 GitHub가 자동 삭제합니다. 안정 버전은 `develop`에서 `main`으로 PR을 열고 **Create a merge commit**으로 반영합니다.
-- `main`과 `develop`에 직접 푸시하거나 강제 푸시하지 않습니다. 현재 조직의 GitHub Free 요금제에서는 비공개 저장소의 브랜치 보호를 적용할 수 없어 팀 규칙으로 운영합니다. GitHub Team 이상으로 변경하면 **Settings → Branches → Add branch protection rule**에서 두 브랜치에 각각 PR과 승인 1건을 요구하도록 설정하고, 관리자에게도 규칙을 적용합니다. [GitHub 브랜치 보호 문서](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule)
+**B0:** LLM 직접 SQL 생성 · **B1:** Semantic Layer + QueryIR + 규칙 기반 SQL · **B2:** B1 + LLM Judge
 
-## 비밀값 및 데이터
+| 평가 지표 | B0 | B1 | B2 |
+| --- | ---: | ---: | ---: |
+| 정답 제공률 (정상 응답 대상 45회) | 4.4% | **95.6%** | 93.3% |
+| 확정 오답 건수 (전체 90회) | 6 | 2 | **0** |
+| 불필요한 거절 건수 | 37 | 0 | 3 |
+| 평균 응답 시간 | 2.16초 | 2.12초 | 3.98초 |
 
-- API 키, 토큰, 자격 증명, 실제 환경변수는 로컬 환경이나 `.env`에서 관리합니다. `.env.example`에는 변수명과 예시 값만 적습니다.
-- 원본 데이터셋과 로컬 DB 덤프는 저장소 밖에 보관하거나 `.gitignore`에 지정된 `data/raw/`, `datasets/`, `dumps/` 등의 경로를 사용합니다. 이슈, PR, 첨부파일에도 보험 청구나 조사에 쓰인 실제 자료와 개인정보를 올리지 않습니다.
-- 커밋 전 `git diff --cached`로 스테이징한 파일과 내용을 확인합니다. `.gitignore`는 이미 추적된 파일에는 적용되지 않습니다.
+2026.12.09 · Claude Haiku 4.5 · 동일 합성 DB · 30문항 × 3회 × 3개 시스템(총 270회). 업무 의미를 정의한 조회 구조에서 정답 제공률이 개선되었고, Judge 추가 시 오답이 감소했으나 응답 시간 및 불필요한 재질문이 증가했습니다. 제한된 합성 사례 및 단일 모델 실험 결과이며 실제 업무 환경에서의 일반화 성능을 의미하지 않습니다.
 
-## Discord PR 알림 설정
+[평가 재현 가이드](evaluation/README.md) · [프로젝트 Wiki](https://github.com/p-project-team4/insurance-agent/wiki)
 
-1. Discord에서 **서버 설정 → 연동 → 웹후크 → 새 웹후크**를 열고 팀원만 볼 수 있는 채널을 선택한 뒤 웹후크 URL을 복사합니다.
-2. GitHub 저장소에서 **Settings → Webhooks → Add webhook**을 엽니다. 복사한 URL 끝에 `/github`를 붙여 **Payload URL**에 입력하고 **Content type**은 `application/json`으로 지정합니다.
-3. **Let me select individual events**에서 **Pull requests**만 선택합니다. **Active**를 체크한 상태로 **Add webhook**을 누릅니다.
-4. 테스트 PR을 열고 Discord 알림을 확인합니다. 알림이 없으면 GitHub의 웹후크 **Recent Deliveries**에서 해당 `pull_request` 이벤트의 응답을 확인합니다.
+> 본 프로젝트는 독립 PoC입니다. 보험사기 여부 판정이나 위험도 산출·보험금 지급 결정은 수행하지 않으며 실제 금융기관 내부망 및 기존 시스템과의 연계는 검증하지 않았습니다. 제공받은 원본 모의 데이터는 저장소에 공개하지 않으며 공개용 재현에는 합성 데이터를 활용합니다.
 
-웹후크 URL은 GitHub의 **Payload URL** 설정에만 입력합니다. 코드, 커밋, 이슈, PR, 채팅에는 공유하지 않습니다. [Discord 웹후크 설정 문서](https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks) · [GitHub 웹후크 설정 문서](https://docs.github.com/en/webhooks/using-webhooks/creating-webhooks)
+## 기술 스택
+
+| 영역 | 기술 |
+| --- | --- |
+| AI / Backend | Python, LangGraph, FastAPI, Anthropic Claude |
+| Semantic & Contract | YAML, Pydantic |
+| Frontend | Streamlit |
+| Database / Environment | PostgreSQL 16, Docker |
+| Test & Evaluation | pytest, 자체 평가 하네스 |
+
+## 로컬 실행
+
+백엔드 및 API 키 없이 Mock 응답으로 UI를 확인할 수 있습니다.
+
+```bash
+git clone https://github.com/p-project-team4/insurance-agent.git
+cd insurance-agent
+git checkout develop
+cd frontend
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+실제 Agent 연결 및 합성 DB 기반 재현은 [백엔드](backend/README.md), [조회 엔진](agent/README.md), [Semantic Layer](semantic_layer/README.md), [평가 환경](evaluation/README.md) 문서를 참고하세요.
+
+## Contributors
+
+| 이름 | 역할 |
+| --- | --- |
+| [박현서](https://github.com/gyeonseo) | Team Lead · Semantic Layer · 자연어 질의 해석 |
+| [홍승수](https://github.com/Seungsu228) | AI Agent · Backend |
+| [김준혁](https://github.com/jkim1202) | Data · NL2SQL Engine |
+| [이다영](https://github.com/dayoung0311) | Validation · Evaluation |
+| [서관우](https://github.com/640woo) | UI · 조사 시나리오 · 평가셋 |
+
+[협업 방식 및 데이터 관리 규칙](CONTRIBUTING.md)
