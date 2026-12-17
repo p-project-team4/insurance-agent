@@ -6,7 +6,34 @@
 
 보험정보 분석 실무자가 SQL을 직접 작성하지 않고 자연어로 추가 데이터를 조회하고, 조회 근거를 확인하여 보험사에 전달할 회신 자료를 구성하도록 지원하는 AI Agent입니다.
 
-[English](README.en.md) · [주요 기능](#주요-기능) · [시스템 아키텍처](#시스템-아키텍처) · [데이터 및 평가](#데이터-및-평가) · [로컬 실행](#로컬-실행) · [팀](#팀)
+[English](README.en.md) · [주요 기능](#주요-기능) · [시스템 아키텍처](#시스템-아키텍처) · [데이터 및 평가](#데이터-및-평가) · [로컬 실행](#로컬-실행)
+
+### Contributors
+
+<p>
+  <a href="https://github.com/gyeonseo"><img src="https://github.com/gyeonseo.png?size=120" width="52" height="52" alt="박현서" title="박현서 (@gyeonseo)"/></a>
+  &nbsp;
+  <a href="https://github.com/Seungsu228"><img src="https://github.com/Seungsu228.png?size=120" width="52" height="52" alt="홍승수" title="홍승수 (@Seungsu228)"/></a>
+  &nbsp;
+  <a href="https://github.com/jkim1202"><img src="https://github.com/jkim1202.png?size=120" width="52" height="52" alt="김준혁" title="김준혁 (@jkim1202)"/></a>
+  &nbsp;
+  <a href="https://github.com/dayoung0311"><img src="https://github.com/dayoung0311.png?size=120" width="52" height="52" alt="이다영" title="이다영 (@dayoung0311)"/></a>
+  &nbsp;
+  <a href="https://github.com/640woo"><img src="docs/assets/contributor-placeholder.svg" width="52" height="52" alt="서관우" title="서관우 (@640woo)"/></a>
+</p>
+
+[박현서](https://github.com/gyeonseo) · [홍승수](https://github.com/Seungsu228) · [김준혁](https://github.com/jkim1202) · [이다영](https://github.com/dayoung0311) · [서관우](https://github.com/640woo)
+
+<details>
+<summary>역할 및 기여</summary>
+
+- [박현서](https://github.com/gyeonseo) — Team Lead · Semantic Layer
+- [홍승수](https://github.com/Seungsu228) — AI Agent · Backend
+- [김준혁](https://github.com/jkim1202) — Data · NL2SQL Engine
+- [이다영](https://github.com/dayoung0311) — Validation · Evaluation
+- [서관우](https://github.com/640woo) — UI · 조사 시나리오 · 평가셋
+
+</details>
 
 ![보험사기 조사 지원 워크벤치](docs/assets/workbench.jpg)
 
@@ -58,36 +85,27 @@ flowchart LR
     class E,DB engine;
 ```
 
-*정상 응답 흐름을 중심으로 단순화한 개념도입니다. 기본 API 설정은 `QUERY_SERVICE_JUDGE=off`로, 해석한 QueryIR을 조회 엔진으로 직접 전달합니다(B1 방식). B2는 `QUERY_SERVICE_JUDGE=claude`로 설정한 경우에만 SQL 생성 전에 LLM Judge의 의미 검증을 거칩니다. 실제 LLM 해석·조회 엔진 연결 방법 및 모의 데이터 전용 제약은 [백엔드 실행 가이드](backend/README.md)를 참고하세요.*
+**B1 (기본):** `QUERY_SERVICE_JUDGE=off` — QueryIR을 조회 엔진에 직접 전달합니다.  
+**B2 (선택):** `QUERY_SERVICE_JUDGE=claude` — SQL 생성 전 LLM Judge로 의미를 검증합니다. 실제 해석기·엔진 연결과 모의 데이터 전용 제약은 [백엔드 실행 가이드](backend/README.md)를 참고하세요.
 
 모호하거나 허용되지 않은 질의는 CLARIFY / BLOCK 등으로 분기합니다. 의미 검증(B2) 또는 결과 검증 실패 시 제한적으로 재해석하며, 재시도 한도를 초과하면 ABSTAIN으로 종료합니다.
 
 ### 핵심 기술
 
-| 구성 요소 | 구현 방향 |
-| --- | --- |
-| [Semantic Layer](semantic_layer/README.md) | YAML 기반 Typed Logical Catalog로 업무 지표·집계 단위·기간 기준·규칙을 정의하고 자연어를 구조화 |
-| [QueryIR & SQL Compiler](agent/README.md) | 업무 의미를 공용 조회 계획으로 표현하고 규칙 기반 SQL 생성 및 읽기 전용 실행 |
-| [Agent & Validation](backend/README.md) | LangGraph 기반 조건부 분기, 선택적 LLM Judge, 조회 결과 검증 및 제한적 재해석 |
-| [Investigation Workbench](frontend/README.md) | 조회 이력·근거 표시, 후속 질의, 선택한 분석 결과의 보고서 초안 구성 |
+- **[Semantic Layer](semantic_layer/README.md)** — YAML 기반 Typed Logical Catalog로 업무 지표·집계 단위·기간 기준·규칙을 정의하고 자연어를 구조화
+- **[QueryIR & SQL Compiler](agent/README.md)** — 업무 의미를 공용 조회 계획으로 표현하고 규칙 기반 SQL 생성 및 읽기 전용 실행
+- **[Agent & Validation](backend/README.md)** — LangGraph 기반 조건부 분기, 선택적 LLM Judge, 조회 결과 검증 및 제한적 재해석
+- **[Investigation Workbench](frontend/README.md)** — 조회 이력·근거 표시, 후속 질의, 선택한 분석 결과의 보고서 초안 구성
 
 ## 데이터 및 평가
 
 교육·분석용으로 생성된 맞춤형 모의 보험 DB에서 8개 CSV(약 243만 행)를 전처리하여 10개 테이블(약 428만 행)의 PostgreSQL 조회용 DB를 구축했습니다. 비교 실험에는 별도의 정답 검증용 합성 사례 DB를 사용했습니다.
 
-<table>
-  <tr>
-    <td align="center"><strong>95.6%</strong><br/>B1 정답 제공률<br/><sub>정상 응답 대상 45회</sub></td>
-    <td align="center"><strong>0건</strong><br/>B2 확정 오답<br/><sub>전체 90회 기준</sub></td>
-    <td align="center"><strong>270회</strong><br/>총 비교 실험<br/><sub>30문항 × 3회 × 3개 시스템</sub></td>
-  </tr>
-</table>
+**95.6%** B1 정답 제공률 · **0건** B2 확정 오답 · **270회** 총 비교 실험
 
-| 비교군 | 구성 |
-| --- | --- |
-| **B0** | LLM 직접 SQL 생성 |
-| **B1** | Semantic Layer + QueryIR + 규칙 기반 SQL |
-| **B2** | B1 + LLM Judge |
+**B0** — LLM 직접 SQL 생성  
+**B1** — Semantic Layer + QueryIR + 규칙 기반 SQL  
+**B2** — B1 + LLM Judge
 
 | 평가 지표 | B0 | B1 | B2 |
 | --- | ---: | ---: | ---: |
@@ -106,13 +124,9 @@ flowchart LR
 
 ## 기술 스택
 
-| 영역 | 기술 |
-| --- | --- |
-| AI / Backend | Python, LangGraph, FastAPI, Anthropic Claude |
-| Semantic & Contract | YAML, Pydantic |
-| Frontend | Streamlit |
-| Database / Environment | PostgreSQL 16, Docker |
-| Test & Evaluation | pytest, 자체 평가 하네스 |
+**AI & Backend** — `Python` · `LangGraph` · `FastAPI` · `Anthropic Claude`  
+**Semantic & Data** — `YAML` · `Pydantic` · `PostgreSQL 16`  
+**UI & Environment** — `Streamlit` · `Docker` · `pytest` · 자체 평가 하네스
 
 ## 로컬 실행
 
@@ -130,42 +144,5 @@ API_URL="" streamlit run app.py
 ```
 
 실제 Agent 연결 및 합성 DB 기반 재현은 [백엔드](backend/README.md), [조회 엔진](agent/README.md), [Semantic Layer](semantic_layer/README.md), [평가 환경](evaluation/README.md) 문서를 참고하세요.
-
-## 팀
-
-<table>
-  <thead>
-    <tr>
-      <th align="center">박현서</th>
-      <th align="center">홍승수</th>
-      <th align="center">김준혁</th>
-      <th align="center">이다영</th>
-      <th align="center">서관우</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td align="center"><a href="https://github.com/gyeonseo"><img src="https://github.com/gyeonseo.png?size=160" width="80" alt="박현서 GitHub 프로필"/></a></td>
-      <td align="center"><a href="https://github.com/Seungsu228"><img src="https://github.com/Seungsu228.png?size=160" width="80" alt="홍승수 GitHub 프로필"/></a></td>
-      <td align="center"><a href="https://github.com/jkim1202"><img src="https://github.com/jkim1202.png?size=160" width="80" alt="김준혁 GitHub 프로필"/></a></td>
-      <td align="center"><a href="https://github.com/dayoung0311"><img src="https://github.com/dayoung0311.png?size=160" width="80" alt="이다영 GitHub 프로필"/></a></td>
-      <td align="center"><a href="https://github.com/640woo"><img src="https://github.com/640woo.png?size=160" width="80" alt="서관우 GitHub 프로필"/></a></td>
-    </tr>
-    <tr>
-      <td align="center"><a href="https://github.com/gyeonseo">@gyeonseo</a></td>
-      <td align="center"><a href="https://github.com/Seungsu228">@Seungsu228</a></td>
-      <td align="center"><a href="https://github.com/jkim1202">@jkim1202</a></td>
-      <td align="center"><a href="https://github.com/dayoung0311">@dayoung0311</a></td>
-      <td align="center"><a href="https://github.com/640woo">@640woo</a></td>
-    </tr>
-    <tr>
-      <td align="center">Team Lead<br/>Semantic Layer</td>
-      <td align="center">AI Agent<br/>Backend</td>
-      <td align="center">Data<br/>NL2SQL Engine</td>
-      <td align="center">Validation<br/>Evaluation</td>
-      <td align="center">UI<br/>조사 시나리오 · 평가셋</td>
-    </tr>
-  </tbody>
-</table>
 
 [협업 방식 및 데이터 관리 규칙](CONTRIBUTING.md)
