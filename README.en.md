@@ -6,7 +6,34 @@ Gachon University AI P-Practical Project · Industry-proposed project by Korea C
 
 An AI agent that helps insurance information analysts retrieve additional data without writing SQL, review the evidence behind query results, and prepare response materials for insurers.
 
-[한국어](README.md) · [Features](#features) · [Architecture](#system-architecture) · [Data and Evaluation](#data-and-evaluation) · [Run Locally](#run-locally) · [Team](#team)
+[한국어](README.md) · [Features](#features) · [Architecture](#system-architecture) · [Data and Evaluation](#data-and-evaluation) · [Run Locally](#run-locally)
+
+### Contributors
+
+<p>
+  <a href="https://github.com/gyeonseo"><img src="https://github.com/gyeonseo.png?size=120" width="52" height="52" alt="박현서" title="박현서 (@gyeonseo)"/></a>
+  &nbsp;
+  <a href="https://github.com/Seungsu228"><img src="https://github.com/Seungsu228.png?size=120" width="52" height="52" alt="홍승수" title="홍승수 (@Seungsu228)"/></a>
+  &nbsp;
+  <a href="https://github.com/jkim1202"><img src="https://github.com/jkim1202.png?size=120" width="52" height="52" alt="김준혁" title="김준혁 (@jkim1202)"/></a>
+  &nbsp;
+  <a href="https://github.com/dayoung0311"><img src="https://github.com/dayoung0311.png?size=120" width="52" height="52" alt="이다영" title="이다영 (@dayoung0311)"/></a>
+  &nbsp;
+  <a href="https://github.com/640woo"><img src="docs/assets/contributor-placeholder.svg" width="52" height="52" alt="서관우" title="서관우 (@640woo)"/></a>
+</p>
+
+[박현서](https://github.com/gyeonseo) · [홍승수](https://github.com/Seungsu228) · [김준혁](https://github.com/jkim1202) · [이다영](https://github.com/dayoung0311) · [서관우](https://github.com/640woo)
+
+<details>
+<summary>Roles and contributions</summary>
+
+- [박현서](https://github.com/gyeonseo) — Team Lead · Semantic Layer
+- [홍승수](https://github.com/Seungsu228) — AI Agent · Backend
+- [김준혁](https://github.com/jkim1202) — Data · NL2SQL Engine
+- [이다영](https://github.com/dayoung0311) — Validation · Evaluation
+- [서관우](https://github.com/640woo) — UI · Investigation scenarios · Evaluation dataset
+
+</details>
 
 ![Insurance fraud investigation workbench](docs/assets/workbench.jpg)
 
@@ -58,36 +85,27 @@ flowchart LR
     class E,DB engine;
 ```
 
-*Conceptual diagram focusing on the successful query path. The default API setting, `QUERY_SERVICE_JUDGE=off`, passes the interpreted QueryIR directly to the query engine (B1-style routing). Only B2, configured with `QUERY_SERVICE_JUDGE=claude`, adds LLM-based semantic validation before SQL generation. See the [backend setup guide](backend/README.md) for connecting the actual LLM interpreter and query engine, and for mock-data-only restrictions.*
+**B1 (default):** `QUERY_SERVICE_JUDGE=off` routes QueryIR directly to the query engine.  
+**B2 (optional):** `QUERY_SERVICE_JUDGE=claude` adds semantic validation before SQL generation. See the [backend setup guide](backend/README.md) for actual interpreter/engine configuration and mock-data-only restrictions.
 
 Ambiguous or disallowed queries branch to statuses such as CLARIFY or BLOCK. If semantic validation (B2) or result validation fails, the system can reinterpret the query within a bounded retry limit; it returns ABSTAIN when that limit is exceeded.
 
 ### Core Components
 
-| Component | Implementation |
-| --- | --- |
-| [Semantic Layer](semantic_layer/README.md) | Defines business metrics, aggregation grain, date semantics, and rules in a YAML-based Typed Logical Catalog and structures natural-language queries. |
-| [QueryIR & SQL Compiler](agent/README.md) | Represents business semantics in a shared query plan, generates SQL using rules, and executes read-only queries. |
-| [Agent & Validation](backend/README.md) | Uses LangGraph for conditional routing, optional LLM judging, result validation, and bounded reinterpretation. |
-| [Investigation Workbench](frontend/README.md) | Displays query history and evidence, supports follow-up queries, and drafts reports from selected analysis results. |
+- **[Semantic Layer](semantic_layer/README.md)** — Defines business metrics, aggregation grain, date semantics, and rules in a YAML-based Typed Logical Catalog and structures natural-language queries.
+- **[QueryIR & SQL Compiler](agent/README.md)** — Represents business semantics in a shared query plan, generates SQL using rules, and executes read-only queries.
+- **[Agent & Validation](backend/README.md)** — Uses LangGraph for conditional routing, optional LLM judging, result validation, and bounded reinterpretation.
+- **[Investigation Workbench](frontend/README.md)** — Displays query history and evidence, supports follow-up queries, and drafts reports from selected analysis results.
 
 ## Data and Evaluation
 
 We preprocessed eight CSV files (approximately 2.43 million rows) from a custom mock insurance database created for educational and analytical use, building a PostgreSQL query database with ten tables (approximately 4.28 million rows). The comparative experiment used a separate synthetic case database with known ground-truth answers.
 
-<table>
-  <tr>
-    <td align="center"><strong>95.6%</strong><br/>B1 correct-answer rate<br/><sub>45 answer-expected trials</sub></td>
-    <td align="center"><strong>0</strong><br/>B2 definitive wrong answers<br/><sub>90 total trials</sub></td>
-    <td align="center"><strong>270</strong><br/>Total evaluation runs<br/><sub>30 questions × 3 runs × 3 systems</sub></td>
-  </tr>
-</table>
+**95.6%** B1 correct-answer rate · **0** B2 definitive wrong answers · **270** total evaluation runs
 
-| System | Configuration |
-| --- | --- |
-| **B0** | Direct SQL generation by an LLM |
-| **B1** | Semantic Layer + QueryIR + rule-based SQL |
-| **B2** | B1 + LLM Judge |
+**B0** — Direct LLM SQL generation  
+**B1** — Semantic Layer + QueryIR + rule-based SQL  
+**B2** — B1 + LLM Judge
 
 | Evaluation metric | B0 | B1 | B2 |
 | --- | ---: | ---: | ---: |
@@ -106,13 +124,9 @@ Explicitly modeling business semantics in B1 improved the correct-answer rate. A
 
 ## Tech Stack
 
-| Area | Technologies |
-| --- | --- |
-| AI / Backend | Python, LangGraph, FastAPI, Anthropic Claude |
-| Semantic & Contract | YAML, Pydantic |
-| Frontend | Streamlit |
-| Database / Environment | PostgreSQL 16, Docker |
-| Test & Evaluation | pytest, custom evaluation harness |
+**AI & Backend** — `Python` · `LangGraph` · `FastAPI` · `Anthropic Claude`  
+**Semantic & Data** — `YAML` · `Pydantic` · `PostgreSQL 16`  
+**UI & Environment** — `Streamlit` · `Docker` · `pytest` · Custom evaluation harness
 
 ## Run Locally
 
@@ -130,42 +144,5 @@ API_URL="" streamlit run app.py
 ```
 
 For actual agent connectivity and synthetic database reproduction, see the [backend](backend/README.md), [query engine](agent/README.md), [Semantic Layer](semantic_layer/README.md), and [evaluation environment](evaluation/README.md) documentation.
-
-## Team
-
-<table>
-  <thead>
-    <tr>
-      <th align="center">박현서</th>
-      <th align="center">홍승수</th>
-      <th align="center">김준혁</th>
-      <th align="center">이다영</th>
-      <th align="center">서관우</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr>
-      <td align="center"><a href="https://github.com/gyeonseo"><img src="https://github.com/gyeonseo.png?size=160" width="80" alt="박현서 GitHub 프로필"/></a></td>
-      <td align="center"><a href="https://github.com/Seungsu228"><img src="https://github.com/Seungsu228.png?size=160" width="80" alt="홍승수 GitHub 프로필"/></a></td>
-      <td align="center"><a href="https://github.com/jkim1202"><img src="https://github.com/jkim1202.png?size=160" width="80" alt="김준혁 GitHub 프로필"/></a></td>
-      <td align="center"><a href="https://github.com/dayoung0311"><img src="https://github.com/dayoung0311.png?size=160" width="80" alt="이다영 GitHub 프로필"/></a></td>
-      <td align="center"><a href="https://github.com/640woo"><img src="https://github.com/640woo.png?size=160" width="80" alt="서관우 GitHub 프로필"/></a></td>
-    </tr>
-    <tr>
-      <td align="center"><a href="https://github.com/gyeonseo">@gyeonseo</a></td>
-      <td align="center"><a href="https://github.com/Seungsu228">@Seungsu228</a></td>
-      <td align="center"><a href="https://github.com/jkim1202">@jkim1202</a></td>
-      <td align="center"><a href="https://github.com/dayoung0311">@dayoung0311</a></td>
-      <td align="center"><a href="https://github.com/640woo">@640woo</a></td>
-    </tr>
-    <tr>
-      <td align="center">Team Lead<br/>Semantic Layer</td>
-      <td align="center">AI Agent<br/>Backend</td>
-      <td align="center">Data<br/>NL2SQL Engine</td>
-      <td align="center">Validation<br/>Evaluation</td>
-      <td align="center">UI<br/>Investigation scenarios · Evaluation dataset</td>
-    </tr>
-  </tbody>
-</table>
 
 [Collaboration and data management guidelines](CONTRIBUTING.md)
