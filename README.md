@@ -34,41 +34,40 @@
 ## 시스템 아키텍처
 
 ```mermaid
-flowchart TD
-    U["Investigation Workbench<br/>자연어 질문 · 조사 대상 · 대화 맥락"] --> G["Guard & Scope<br/>대상 및 조회 범위 확인"]
+flowchart LR
+    U["사용자<br/>자연어 질문"] --> G["Guard & Scope<br/>대상 · 범위 확인"]
 
     subgraph A["LangGraph · Agent Orchestration"]
-        G --> S["Semantic Layer<br/>업무 의미 해석"]
-        S --> Q["QueryIR<br/>표준 조회 계획"]
-        Q --> J{"LLM Judge<br/>의미 일치 검증"}
-        J -->|PASS| E["NL2SQL Engine<br/>규칙 기반 SQL 컴파일 및 실행"]
-        E --> V["Result Validator<br/>조회 결과 검증"]
-        J -->|RETRY| S
-        V -->|RETRY| S
+        direction LR
+        G --> S["Semantic Layer<br/>→ QueryIR"]
+        S --> J{"LLM Judge<br/>의미 검증"}
+        J -->|PASS| E["SQL Compiler<br/>→ Result Validator"]
     end
 
-    C["Logical Catalog<br/>Entities · Metrics<br/>Dimensions · Rules"] -. 업무 정의 .-> S
-    C -. 공통 판단 기준 .-> J
-    E <-->|읽기 전용 조회| DB[("PostgreSQL")]
-    G -. 차단 및 범위 제한 .-> X["CLARIFY / BLOCK / ABSTAIN"]
-    S -. 재질문 및 미지원 조건 .-> X
-    J -. 보류 및 재질문 .-> X
-    V -->|검증 통과| O["조회 결과 · Evidence<br/>회신 보고서 초안"]
-    X --> Y["사용자 안내 · 추가 조건 확인"]
+    E -->|검증 통과| O["조회 결과<br/>Evidence · 회신 초안"]
+
+    C["Logical Catalog<br/>지표 · 차원 · 규칙"] -. 공통 업무 정의 .-> S
+    C -. 참조 .-> J
+    E <-->|읽기 전용| DB[("PostgreSQL")]
+    J -. RETRY .-> S
+    E -. RETRY .-> S
+    G -.-> X["CLARIFY / BLOCK / ABSTAIN"]
+    S -.-> X
+    J -.-> X
 
     classDef io fill:#E8EEF7,stroke:#6986AC,color:#17365D,stroke-width:1px;
     classDef semantic fill:#DFEBDD,stroke:#68896B,color:#254D32,stroke-width:1.5px;
     classDef validate fill:#F5EAD6,stroke:#B58B48,color:#624716,stroke-width:1px;
     classDef engine fill:#E2E8F0,stroke:#64748B,color:#293A50,stroke-width:1px;
     classDef exception fill:#F3E4E4,stroke:#B57979,color:#763535,stroke-width:1px;
-    class U,O,Y io;
-    class C,S,Q semantic;
-    class G,J,V validate;
+    class U,O io;
+    class C,S semantic;
+    class G,J validate;
     class E,DB engine;
     class X exception;
 ```
 
-*업무 의미 정의(녹색), 검증(황색), 데이터 실행(회색)을 구분한 개념도입니다. 주요 정상 경로와 예외 분기만 표시했으며, 재해석은 제한된 횟수 내에서 수행합니다.*
+*좌측에서 우측으로 정상 조회 흐름을 표시한 개념도입니다. Semantic Layer에서 공용 QueryIR을 구성하고, SQL 컴파일·실행 후 결과를 검증합니다. 검증 실패 시 재해석 횟수를 제한하며, 조건에 따라 재질문·차단·보류로 분기합니다.*
 
 ### 핵심 기술
 
