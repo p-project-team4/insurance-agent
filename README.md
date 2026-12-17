@@ -2,9 +2,11 @@
 
 **자연어 기반 데이터 분석을 통한 보험사기 조사 지원 AI Agent 개발**
 
-가천대학교 AI P-실무프로젝트 · 한국신용정보원 기업 수요 제안 과제 · 보험보장단 (5인) · 2026.09–12
+가천대학교 AI P-실무프로젝트 · 한국신용정보원 기업 수요 제안 과제 · 5인 · 2026.09–12
 
 보험정보를 분석하는 실무자가 SQL을 직접 작성하지 않고 자연어로 추가 데이터를 조회하고, 분석 근거를 확인하여 보험사에 전달할 회신 자료를 구성할 수 있도록 지원하는 AI Agent입니다.
+
+[주요 기능](#주요-기능) · [시스템 아키텍처](#시스템-아키텍처) · [데이터 및 평가](#데이터-및-평가) · [로컬 실행](#로컬-실행) · [Team](#team)
 
 ![보험사기 조사 지원 워크벤치](docs/assets/workbench.jpg)
 
@@ -16,7 +18,7 @@
 
 보험 데이터는 사고·계약·청구·지급 간 관계가 복잡합니다. 예를 들어 **"2019년에 발생한 사고에 지급된 보험금 합계는?"**이라는 질문에서 사고 발생월과 지급월을 혼동하면 실행 가능한 SQL이라도 다른 결과를 반환합니다.
 
-이를 해결하기 위해 LLM의 추론과 데이터 조회 실행을 분리하고, 업무 의미를 명시적으로 정의하여 SQL 실행 전에 검증하는 구조를 설계했습니다.
+**핵심 설계 — LLM의 추론과 데이터 조회 실행을 분리하고, 업무 의미를 명시적으로 정의하여 SQL 실행 전에 검증합니다.**
 
 ## 주요 기능
 
@@ -33,26 +35,40 @@
 
 ```mermaid
 flowchart TD
-    U["자연어 질문 · 조사 대상 · 대화 맥락"] --> G["Guard & Scope"]
-    subgraph A["LangGraph Agent"]
-        G --> S["Semantic Layer"]
-        S --> Q["QueryIR"]
-        Q --> J["LLM Judge"]
-        J -->|PASS| E["NL2SQL Engine / SQL Compiler"]
-        E --> V["Result Validator"]
+    U["Investigation Workbench<br/>자연어 질문 · 조사 대상 · 대화 맥락"] --> G["Guard & Scope<br/>대상 및 조회 범위 확인"]
+
+    subgraph A["LangGraph · Agent Orchestration"]
+        G --> S["Semantic Layer<br/>업무 의미 해석"]
+        S --> Q["QueryIR<br/>표준 조회 계획"]
+        Q --> J{"LLM Judge<br/>의미 일치 검증"}
+        J -->|PASS| E["NL2SQL Engine<br/>규칙 기반 SQL 컴파일 및 실행"]
+        E --> V["Result Validator<br/>조회 결과 검증"]
         J -->|RETRY| S
         V -->|RETRY| S
-        G -. 범위 및 권한 확인 .-> X["CLARIFY / BLOCK / ABSTAIN"]
-        S -. 모호성 및 미지원 조건 .-> X
-        J -. 검증 실패 .-> X
     end
-    C["Logical Catalog<br/>Entities · Metrics · Dimensions · Rules"] --- S
-    C --- J
+
+    C["Logical Catalog<br/>Entities · Metrics<br/>Dimensions · Rules"] -. 업무 정의 .-> S
+    C -. 공통 판단 기준 .-> J
     E <-->|읽기 전용 조회| DB[("PostgreSQL")]
-    V --> O["조회 결과 · Evidence · 회신 자료"]
+    G -. 차단 및 범위 제한 .-> X["CLARIFY / BLOCK / ABSTAIN"]
+    S -. 재질문 및 미지원 조건 .-> X
+    J -. 보류 및 재질문 .-> X
+    V -->|검증 통과| O["조회 결과 · Evidence<br/>회신 보고서 초안"]
+    X --> Y["사용자 안내 · 추가 조건 확인"]
+
+    classDef io fill:#E8EEF7,stroke:#6986AC,color:#17365D,stroke-width:1px;
+    classDef semantic fill:#DFEBDD,stroke:#68896B,color:#254D32,stroke-width:1.5px;
+    classDef validate fill:#F5EAD6,stroke:#B58B48,color:#624716,stroke-width:1px;
+    classDef engine fill:#E2E8F0,stroke:#64748B,color:#293A50,stroke-width:1px;
+    classDef exception fill:#F3E4E4,stroke:#B57979,color:#763535,stroke-width:1px;
+    class U,O,Y io;
+    class C,S,Q semantic;
+    class G,J,V validate;
+    class E,DB engine;
+    class X exception;
 ```
 
-*정상 조회 경로와 주요 예외 분기를 간략화한 구조. 재해석 횟수는 제한됩니다.*
+*업무 의미 정의(녹색), 검증(황색), 데이터 실행(회색)을 구분한 개념도입니다. 주요 정상 경로와 예외 분기만 표시했으며, 재해석은 제한된 횟수 내에서 수행합니다.*
 
 ### 핵심 기술
 
@@ -109,14 +125,41 @@ streamlit run app.py
 
 실제 Agent 연결 및 합성 DB 기반 재현은 [백엔드](backend/README.md), [조회 엔진](agent/README.md), [Semantic Layer](semantic_layer/README.md), [평가 환경](evaluation/README.md) 문서를 참고하세요.
 
-## Contributors
+## Team
 
-| 이름 | 역할 |
-| --- | --- |
-| [박현서](https://github.com/gyeonseo) | Team Lead · Semantic Layer · 자연어 질의 해석 |
-| [홍승수](https://github.com/Seungsu228) | AI Agent · Backend |
-| [김준혁](https://github.com/jkim1202) | Data · NL2SQL Engine |
-| [이다영](https://github.com/dayoung0311) | Validation · Evaluation |
-| [서관우](https://github.com/640woo) | UI · 조사 시나리오 · 평가셋 |
+<table>
+  <thead>
+    <tr>
+      <th align="center">박현서</th>
+      <th align="center">홍승수</th>
+      <th align="center">김준혁</th>
+      <th align="center">이다영</th>
+      <th align="center">서관우</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center"><a href="https://github.com/gyeonseo"><img src="https://github.com/gyeonseo.png?size=160" width="96" alt="박현서 GitHub 프로필"/></a></td>
+      <td align="center"><a href="https://github.com/Seungsu228"><img src="https://github.com/Seungsu228.png?size=160" width="96" alt="홍승수 GitHub 프로필"/></a></td>
+      <td align="center"><a href="https://github.com/jkim1202"><img src="https://github.com/jkim1202.png?size=160" width="96" alt="김준혁 GitHub 프로필"/></a></td>
+      <td align="center"><a href="https://github.com/dayoung0311"><img src="https://github.com/dayoung0311.png?size=160" width="96" alt="이다영 GitHub 프로필"/></a></td>
+      <td align="center"><a href="https://github.com/640woo"><img src="https://github.com/640woo.png?size=160" width="96" alt="서관우 GitHub 프로필"/></a></td>
+    </tr>
+    <tr>
+      <td align="center"><a href="https://github.com/gyeonseo">@gyeonseo</a></td>
+      <td align="center"><a href="https://github.com/Seungsu228">@Seungsu228</a></td>
+      <td align="center"><a href="https://github.com/jkim1202">@jkim1202</a></td>
+      <td align="center"><a href="https://github.com/dayoung0311">@dayoung0311</a></td>
+      <td align="center"><a href="https://github.com/640woo">@640woo</a></td>
+    </tr>
+    <tr>
+      <td align="center">Team Lead<br/>Semantic Layer</td>
+      <td align="center">AI Agent<br/>Backend</td>
+      <td align="center">Data<br/>NL2SQL Engine</td>
+      <td align="center">Validation<br/>Evaluation</td>
+      <td align="center">UI<br/>조사 시나리오 · 평가셋</td>
+    </tr>
+  </tbody>
+</table>
 
 [협업 방식 및 데이터 관리 규칙](CONTRIBUTING.md)
