@@ -10,30 +10,40 @@ An AI agent that helps insurance information analysts retrieve additional data w
 
 ### Contributors
 
-<p>
-  <a href="https://github.com/gyeonseo"><img src="https://github.com/gyeonseo.png?size=120" width="52" height="52" alt="박현서" title="박현서 (@gyeonseo)"/></a>
-  &nbsp;
-  <a href="https://github.com/Seungsu228"><img src="https://github.com/Seungsu228.png?size=120" width="52" height="52" alt="홍승수" title="홍승수 (@Seungsu228)"/></a>
-  &nbsp;
-  <a href="https://github.com/jkim1202"><img src="https://github.com/jkim1202.png?size=120" width="52" height="52" alt="김준혁" title="김준혁 (@jkim1202)"/></a>
-  &nbsp;
-  <a href="https://github.com/dayoung0311"><img src="https://github.com/dayoung0311.png?size=120" width="52" height="52" alt="이다영" title="이다영 (@dayoung0311)"/></a>
-  &nbsp;
-  <a href="https://github.com/640woo"><img src="docs/assets/contributor-placeholder.svg" width="52" height="52" alt="서관우" title="서관우 (@640woo)"/></a>
-</p>
-
-[박현서](https://github.com/gyeonseo) · [홍승수](https://github.com/Seungsu228) · [김준혁](https://github.com/jkim1202) · [이다영](https://github.com/dayoung0311) · [서관우](https://github.com/640woo)
-
-<details>
-<summary>Roles and contributions</summary>
-
-- [박현서](https://github.com/gyeonseo) — Team Lead · Semantic Layer
-- [홍승수](https://github.com/Seungsu228) — AI Agent · Backend
-- [김준혁](https://github.com/jkim1202) — Data · NL2SQL Engine
-- [이다영](https://github.com/dayoung0311) — Validation · Evaluation
-- [서관우](https://github.com/640woo) — UI · Investigation scenarios · Evaluation dataset
-
-</details>
+<table>
+  <thead>
+    <tr>
+      <th align="center">박현서</th>
+      <th align="center">홍승수</th>
+      <th align="center">김준혁</th>
+      <th align="center">이다영</th>
+      <th align="center">서관우</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="center"><a href="https://github.com/gyeonseo"><img src="https://github.com/gyeonseo.png?size=120" width="80" alt="박현서 GitHub 프로필"/></a></td>
+      <td align="center"><a href="https://github.com/Seungsu228"><img src="https://github.com/Seungsu228.png?size=120" width="80" alt="홍승수 GitHub 프로필"/></a></td>
+      <td align="center"><a href="https://github.com/jkim1202"><img src="https://github.com/jkim1202.png?size=120" width="80" alt="김준혁 GitHub 프로필"/></a></td>
+      <td align="center"><a href="https://github.com/dayoung0311"><img src="https://github.com/dayoung0311.png?size=120" width="80" alt="이다영 GitHub 프로필"/></a></td>
+      <td align="center"><a href="https://github.com/640woo"><img src="docs/assets/contributor-placeholder.svg" width="80" alt="서관우 GitHub 프로필"/></a></td>
+    </tr>
+    <tr>
+      <td align="center"><a href="https://github.com/gyeonseo">@gyeonseo</a></td>
+      <td align="center"><a href="https://github.com/Seungsu228">@Seungsu228</a></td>
+      <td align="center"><a href="https://github.com/jkim1202">@jkim1202</a></td>
+      <td align="center"><a href="https://github.com/dayoung0311">@dayoung0311</a></td>
+      <td align="center"><a href="https://github.com/640woo">@640woo</a></td>
+    </tr>
+    <tr>
+      <td align="center">Team Lead<br/>Semantic Layer</td>
+      <td align="center">AI Agent<br/>Backend</td>
+      <td align="center">Data<br/>NL2SQL Engine</td>
+      <td align="center">Validation<br/>Evaluation</td>
+      <td align="center">UI<br/>Investigation scenarios · Evaluation dataset</td>
+    </tr>
+  </tbody>
+</table>
 
 ![Insurance fraud investigation workbench](docs/assets/workbench.jpg)
 
